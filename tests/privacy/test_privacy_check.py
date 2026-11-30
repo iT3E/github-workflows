@@ -1,4 +1,5 @@
-"""Tests for bin/privacy-check: the two forms of the term list, and what it prints.
+"""Tests for bin/privacy-check: the two forms of the term list, what it prints,
+and the AI attribution check.
 
     python3 -m unittest discover -s tests/privacy -v
 
@@ -401,6 +402,109 @@ class InvalidBytes(Repo):
         self.write("zorbexa.dat", b"\x00\x01\x00\n")
         r = self.check(value)
         self.assertEqual(r.stdout.strip().splitlines(), ["hit: path [term].dat"])
+
+
+class Attribution(Repo):
+    """AI attribution is a hit in commit messages, commit ranges, --text and
+    the PR title or body, with or without a term in the list. Files are not
+    checked for it: a file may name a model vendor. A human co-author
+    passes."""
+
+    assert_quiet = Output.assert_quiet
+    TRAILER = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+    # What a GitHub squash merge writes from a commit's trailer.
+    SQUASH = "Co-authored-by: Claude <noreply@anthropic.com>"
+    GENERATED = "Generated with [Claude Code](https://claude.com/claude-code)"
+    HUMAN = "Co-authored-by: Example Person <12345+example-person@users.noreply.github.com>"
+    ATTRIBUTIONS = (
+        TRAILER,
+        SQUASH,
+        GENERATED,
+        "  co-authored-by: Example Bot <bot@anthropic.com>",
+        "see https://claude.ai/claude-code",
+        "From: noreply@anthropic.com",
+    )
+
+    def message(self, text):
+        msg = self.dir / "msg.txt"
+        msg.write_text(text)
+        return self.check(encode(LEGACY, self.dir), "--message", str(msg))
+
+    def test_message_trailer(self):
+        for line in self.ATTRIBUTIONS:
+            with self.subTest(line=line):
+                r = self.message(f"fix: a change\n\nThe body.\n\n{line}\n")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.strip().splitlines(), ["AI attribution: commit message"])
+                self.assertNotIn("anthropic", (r.stdout + r.stderr).lower())
+
+    def test_message_comment_line_is_dropped(self):
+        # git drops "#" lines from the message, so the check does too.
+        r = self.message(f"fix: a change\n\n# {self.TRAILER}\n")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_text(self):
+        value = encode(LEGACY, self.dir)
+        for line in self.ATTRIBUTIONS:
+            with self.subTest(line=line):
+                r = self.check(value, "--text", stdin=f"## Summary\n\nA change.\n\n{line}\n")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.strip().splitlines(), ["AI attribution: text"])
+
+    def test_text_with_a_term_reports_both(self):
+        r = self.check(encode(LEGACY, self.dir), "--text", stdin=f"about zorbexa\n\n{self.GENERATED}\n")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(sorted(r.stdout.strip().splitlines()), ["AI attribution: text", "hit: text"])
+        self.assert_quiet(r)
+
+    def test_pr_title_or_body(self):
+        r = self.check(encode(LEGACY, self.dir), env={"PRIVACY_EXTRA_TEXT": f"fix: a title A body.\n\n{self.GENERATED}"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.stdout.strip().splitlines(), ["AI attribution: PR title or body"])
+
+    def test_commit_range(self):
+        self.git("commit", "-q", "--allow-empty", "-m", "plain")
+        self.git("commit", "-q", "--allow-empty", "-m", f"fix: squashed (#1)\n\n* a commit\n\n{self.SQUASH}")
+        self.git("commit", "-q", "--allow-empty", "-m", f"docs: a change\n\n{self.TRAILER}")
+        self.git("commit", "-q", "--allow-empty", "-m", f"docs: another\n\n{self.HUMAN}")
+        r = self.check(encode(LEGACY, self.dir), "--commits", "HEAD~4..HEAD")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        hits = r.stdout.strip().splitlines()
+        self.assertEqual(len(hits), 2, hits)
+        for h in hits:
+            self.assertRegex(h, r"^AI attribution: commit [0-9a-f]{12} \(message\)$")
+        r = self.check(encode(LEGACY, self.dir), "--commits", "HEAD~1..HEAD")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_human_co_author_passes(self):
+        value = encode(LEGACY, self.dir)
+        body = f"fix: a change\n\n{self.HUMAN}\n"
+        self.assertEqual(self.message(body).returncode, 0)
+        self.assertEqual(self.check(value, "--text", stdin=body).returncode, 0)
+        self.assertEqual(self.check(value, env={"PRIVACY_EXTRA_TEXT": body}).returncode, 0)
+        self.git("commit", "-q", "--allow-empty", "-m", body)
+        self.assertEqual(self.check(value, "--commits", "HEAD~1..HEAD").returncode, 0)
+
+    def test_vendor_names_in_prose_pass(self):
+        r = self.check(
+            encode(LEGACY, self.dir),
+            "--text",
+            stdin="The model calls go to Anthropic (Claude) through the gateway; claude.com has the docs.\n",
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_files_are_not_checked(self):
+        (self.dir / "models.md").write_text(
+            f"Claude models from Anthropic.\n\nA commit made by the agent ends with:\n\n    {self.TRAILER}\n\n{self.GENERATED}\n"
+        )
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "docs: model vendors")
+        value = encode(LEGACY, self.dir)
+        for args in ([], ["--cached"], ["--commits", "HEAD~1..HEAD"]):
+            with self.subTest(args=args):
+                r = self.check(value, *args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stdout.strip(), "privacy-check: clean")
 
 
 class FailedSearch(Repo):

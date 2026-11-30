@@ -199,7 +199,11 @@ Runs the caller's `bin/privacy-check` on every tracked file and path, on
 the commits the event adds (messages, author and committer identities),
 and on the PR title and body (Renovate's PR body is skipped: it is
 third-party release notes; the body of every other author counts, a
-GitHub App's too). Commit range: a PR checks `base..head`, a push checks
+GitHub App's too). When the caller's script has the AI attribution
+check (app-repo-template renders it from the first release after
+v0.11.2), attribution in those commit messages or that title and body
+fails it too (a Claude or Anthropic co-author trailer, a "generated
+with" line, the tool's link); files are not checked for it. Commit range: a PR checks `base..head`, a push checks
 `before..HEAD` (a new branch: what it adds to the default branch), a `v*`
 tag checks the whole history.
 
