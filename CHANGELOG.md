@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.11.0 - 2026-12-01
+
+### Changed
+
+* self-release.yaml passes app-client-id (the variable RELEASE_APP_CLIENT_ID) and the secret RELEASE_APP_PRIVATE_KEY: with a ruleset on main, the release GitHub App, a bypass actor of it, pushes the release commit and tag. With the variable empty, GITHUB_TOKEN pushes, as before
+
 ## v1.10.2 - 2026-11-30
 
 ### Security
