@@ -4,7 +4,8 @@ description: >-
   Installs a pinned flate release (https://github.com/home-operations/flate)
   to /usr/local/bin after checking its published SHA-256, and flate-guard
   next to it: a wrapper that caps each flate run and retries a hang once,
-  printing what flate was doing first.
+  printing what flate was doing first, and runs flate again when a chart or
+  source fetch failed with 429, 5xx or 6xx.
 inputs:
   version:
     description: flate version without the leading v (the caller pins it, with a Renovate comment)

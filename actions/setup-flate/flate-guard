@@ -1,18 +1,27 @@
 #!/usr/bin/env bash
-# Run flate with a hang guard, for CI. Installed next to flate by
-# actions/setup-flate. Arguments pass straight to flate; stdout is flate's
-# stdout.
+# Run flate with a hang guard and a retry of transient fetch failures, for
+# CI. Installed next to flate by actions/setup-flate. Arguments pass
+# straight to flate; stdout is flate's stdout (of the last run).
 #
 #   flate-guard test all --no-progress -p kubernetes/clusters/main
 #
-# flate sometimes hangs in CI with no output: renders that take 1-10 s now
-# and then sit until the step timeout, ignoring SIGQUIT (15 times in 790 runs
-# in one repo, never reproduced locally). So each attempt is capped at
-# RENDER_TIMEOUT (default 2m) and retried up to RENDER_ATTEMPTS times
-# (default 2). Before a hung attempt is killed, this prints what it was
-# doing: the flate process tree with state and wait channel, memory, the tail
-# of flate's debug log (which names every source fetch as it starts and
-# finishes) and, if SIGQUIT works, the goroutine stacks.
+# Hangs: flate sometimes hangs in CI with no output: renders that take
+# 1-10 s now and then sit until the step timeout, ignoring SIGQUIT (15 times
+# in 790 runs in one repo, never reproduced locally). So each attempt is
+# capped at RENDER_TIMEOUT (default 2m) and retried up to RENDER_ATTEMPTS
+# times (default 2). Before a hung attempt is killed, this prints what it
+# was doing: the flate process tree with state and wait channel, memory,
+# the tail of flate's debug log (which names every source fetch as it starts
+# and finishes) and, if SIGQUIT works, the goroutine stacks.
+#
+# Fetch failures: a chart or source download can fail with a status that
+# flate does not retry (it retries 429 and 5xx only; GitHub release
+# downloads also answer 6xx codes now and then). When flate ends with a
+# failure and its output names a fetch that failed with 429, 5xx or 6xx,
+# and none that failed with another 4xx, the whole run is tried again, up to
+# FETCH_TRIES times (default 3), after FETCH_BACKOFF seconds (default
+# "10 30", one wait for each retry). A 4xx (a chart version that does not
+# exist) fails at once. Only the last run's output is printed.
 #
 # flate runs at --log-level debug with stderr to a file. When it ends on its
 # own, the non-debug lines of that file go to stderr as usual.
@@ -20,6 +29,8 @@ set -uo pipefail
 
 timeout_s="${RENDER_TIMEOUT:-2m}"
 attempts="${RENDER_ATTEMPTS:-2}"
+fetch_tries="${FETCH_TRIES:-3}"
+read -r -a backoff <<<"${FETCH_BACKOFF:-10 30}"
 case "${timeout_s}" in
   *m) limit=$(( ${timeout_s%m} * 60 )) ;;
   *s) limit="${timeout_s%s}" ;;
@@ -42,36 +53,74 @@ diagnose() {  # PID LOG
   echo "::endgroup::" >&2
 }
 
-rc=1
-for attempt in $(seq 1 "${attempts}"); do
-  log="${log_dir}/attempt-$$-${attempt}.log"
-  flate "$@" --log-level debug 2>"${log}" &
-  pid=$!
-  waited=0
-  while kill -0 "${pid}" 2>/dev/null && (( waited < limit )); do
-    sleep 1
-    waited=$(( waited + 1 ))
+# transient FILE...: true when the files name a fetch that failed with 429,
+# 5xx or 6xx, and none that failed with any other status.
+transient() {
+  local codes code found=1
+  codes="$(grep -hoE 'failed to fetch [^ ]+ ?: ?(HTTP )?[0-9]{3}' "$@" 2>/dev/null | grep -oE '[0-9]{3}$' | sort -u)"
+  for code in ${codes}; do
+    case "${code}" in
+      429 | 5?? | 6??) found=0 ;;
+      *) return 1 ;;
+    esac
   done
-  if ! kill -0 "${pid}" 2>/dev/null; then
-    wait "${pid}"
-    rc=$?
-    grep -v ' level=DEBUG ' "${log}" >&2
-    exit "${rc}"
+  return "${found}"
+}
+
+# render RUN: one run of flate with the hang guard. Its stdout goes to
+# out-RUN, its non-debug stderr to err-RUN; returns flate's exit code, or
+# 124 when every attempt hung.
+render() {
+  local run="$1" attempt log pid waited rc=1
+  local out="${log_dir}/out-$$-${run}" err="${log_dir}/err-$$-${run}"
+  : >"${err}"
+  for attempt in $(seq 1 "${attempts}"); do
+    log="${log_dir}/attempt-$$-${run}-${attempt}.log"
+    flate "${args[@]}" --log-level debug >"${out}" 2>"${log}" &
+    pid=$!
+    waited=0
+    while kill -0 "${pid}" 2>/dev/null && (( waited < limit )); do
+      sleep 1
+      waited=$(( waited + 1 ))
+    done
+    if ! kill -0 "${pid}" 2>/dev/null; then
+      wait "${pid}"
+      rc=$?
+      grep -v ' level=DEBUG ' "${log}" >"${err}"
+      return "${rc}"
+    fi
+    echo "::warning::flate ${args[*]} hung for ${timeout_s} (attempt ${attempt} of ${attempts})" >&2
+    diagnose "${pid}" "${log}"
+    kill -QUIT "${pid}" 2>/dev/null || true
+    for _ in $(seq 1 20); do kill -0 "${pid}" 2>/dev/null || break; sleep 1; done
+    if kill -0 "${pid}" 2>/dev/null; then
+      echo "flate ignored SIGQUIT for 20 s; killing it" >&2
+      pkill -KILL -P "${pid}" 2>/dev/null || true
+      kill -KILL "${pid}" 2>/dev/null || true
+    fi
+    wait "${pid}" 2>/dev/null
+    echo "::group::flate goroutine stacks (attempt ${attempt})" >&2
+    sed -n '/^goroutine /,$p' "${log}" | head -n 400 >&2
+    echo "::endgroup::" >&2
+  done
+  echo "::error::flate ${args[*]} hung on every attempt (${attempts} x ${timeout_s})" >&2
+  return 124
+}
+
+args=("$@")
+rc=1
+for run in $(seq 1 "${fetch_tries}"); do
+  render "${run}"
+  rc=$?
+  out="${log_dir}/out-$$-${run}"
+  err="${log_dir}/err-$$-${run}"
+  if (( rc == 0 || rc == 124 || run == fetch_tries )) || ! transient "${out}" "${err}"; then
+    break
   fi
-  echo "::warning::flate $* hung for ${timeout_s} (attempt ${attempt} of ${attempts})" >&2
-  diagnose "${pid}" "${log}"
-  kill -QUIT "${pid}" 2>/dev/null || true
-  for _ in $(seq 1 20); do kill -0 "${pid}" 2>/dev/null || break; sleep 1; done
-  if kill -0 "${pid}" 2>/dev/null; then
-    echo "flate ignored SIGQUIT for 20 s; killing it" >&2
-    pkill -KILL -P "${pid}" 2>/dev/null || true
-    kill -KILL "${pid}" 2>/dev/null || true
-  fi
-  wait "${pid}" 2>/dev/null
-  echo "::group::flate goroutine stacks (attempt ${attempt})" >&2
-  sed -n '/^goroutine /,$p' "${log}" | head -n 400 >&2
-  echo "::endgroup::" >&2
-  rc=124
+  wait_s="${backoff[run - 1]:-${backoff[-1]:-0}}"
+  echo "::warning::flate ${args[*]}: a fetch failed with a transient status (run ${run} of ${fetch_tries}); trying again in ${wait_s} s" >&2
+  sleep "${wait_s}"
 done
-echo "::error::flate $* hung on every attempt (${attempts} x ${timeout_s})" >&2
+cat "${out}"
+cat "${err}" >&2
 exit "${rc}"
