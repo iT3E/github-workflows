@@ -2,8 +2,9 @@
 name: "Self: Lint"
 
 # The repo's own lint, on every PR and push to main:
-#   lint      yamllint; shellcheck on bin/*, the actions' scripts and
-#             tests/release/finish-test.sh; every reusable workflow is
+#   lint      yamllint; shellcheck on bin/*, the actions' scripts,
+#             tests/release/finish-test.sh and tests/flate-guard/guard-test.sh;
+#             every reusable workflow is
 #             workflow_call only, starts from permissions: {}, and pins
 #             third-party actions to a commit SHA, and so does every composite action in actions/. Every job
 #             that runs steps has timeout-minutes, and a reusable workflow's
@@ -44,7 +45,7 @@ jobs:
             .github actions tests/flux .yamllint.yaml .changie.yaml .pre-commit-config.yaml Taskfile.yml
 
       - name: shellcheck
-        run: shellcheck bin/* actions/setup-flate/flate-guard tests/release/finish-test.sh
+        run: shellcheck bin/* actions/setup-flate/flate-guard tests/release/finish-test.sh tests/flate-guard/guard-test.sh
 
       # The files app repos call: everything in .github/workflows/ except
       # this repo's own self-*.yaml.

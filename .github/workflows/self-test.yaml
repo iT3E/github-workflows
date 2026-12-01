@@ -12,7 +12,9 @@ name: "Self: Test"
 #            service. Never pushed: push-main is false, and this workflow
 #            doesn't run on tags.
 # and the composite actions in actions/:
-#   setup-flate           flate and flate-guard render tests/flux/cluster
+#   setup-flate           flate and flate-guard render tests/flux/cluster;
+#                         the retry cases of flate-guard with a fake flate
+#                         (tests/flate-guard/guard-test.sh)
 #   terraform             a plan of tests/terraform, and a bad tf-vars line
 #   sticky-comment        create, update, only-update, then delete (PRs only)
 #   workflow-conformance  this repo passes, and a broken copy fails
@@ -190,6 +192,10 @@ jobs:
           out="$(flate-guard build ks example-app -p tests/flux/cluster)"
           echo "$out"
           grep -qx '  greeting: hello' <<<"$out" || { echo "::error::postBuild substitution missing"; exit 1; }
+
+      # The fetch retry of flate-guard, with a fake flate and a fake sleep.
+      - name: flate-guard retry cases
+        run: tests/flate-guard/guard-test.sh
 
   terraform:
     name: terraform
