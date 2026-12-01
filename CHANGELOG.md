@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.11.1 - 2026-12-01
+
+### Fixed
+
+* actions/setup-flate: flate-guard runs flate again when its output names a chart or source fetch that failed with 429, 5xx or 6xx and none that failed with another 4xx, up to FETCH_TRIES times (default 3) after FETCH_BACKOFF seconds (default 10 then 30), and prints only the last run's output. A 4xx fails at once. tests/flate-guard/guard-test.sh tests it with a fake flate
+
 ## v1.11.0 - 2026-12-01
 
 ### Changed
