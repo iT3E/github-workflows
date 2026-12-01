@@ -60,3 +60,10 @@ jobs:
         actions
         renovate
         :(exclude).github/workflows/self-*
+      # main has a ruleset that GITHUB_TOKEN can't bypass (tnwks-ops, the
+      # GitHub Terraform root): the release GitHub App, a bypass actor of
+      # it, pushes the release commit and tag. With RELEASE_APP_CLIENT_ID
+      # empty, GITHUB_TOKEN pushes.
+      app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
