@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'actions/setup-flate: flate-guard runs flate again when its output names a chart or source fetch that failed with 429, 5xx or 6xx and none that failed with another 4xx, up to FETCH_TRIES times (default 3) after FETCH_BACKOFF seconds (default 10 then 30), and prints only the last run''s output. A 4xx fails at once. tests/flate-guard/guard-test.sh tests it with a fake flate'
+time: 2026-12-01T12:45:00.000000+00:00

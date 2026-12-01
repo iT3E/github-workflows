@@ -467,8 +467,14 @@ diffs Flux trees offline) to `/usr/local/bin` after checking the release's
 SHA-256, and `flate-guard` next to it. `flate-guard <flate args>` caps each
 run at `RENDER_TIMEOUT` (default `2m`) and retries a hang up to
 `RENDER_ATTEMPTS` times (default 2), printing flate's process state and the
-tail of its debug log before it kills a hung attempt. Use it in CI instead of
-calling `flate` directly: flate occasionally hangs with no output.
+tail of its debug log before it kills a hung attempt. When flate fails and
+its output names a fetch that failed with 429, 5xx or 6xx (and none that
+failed with another 4xx), it runs flate again up to `FETCH_TRIES` times
+(default 3) after `FETCH_BACKOFF` seconds (default `10 30`), and prints only
+the last run's output; a 4xx fails at once. Use it in CI instead of calling
+`flate` directly: flate occasionally hangs with no output, and it does not
+retry every transient download failure. `tests/flate-guard/guard-test.sh`
+tests the retry with a fake flate.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
