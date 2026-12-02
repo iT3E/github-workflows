@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.11.2 - 2026-12-02
+
+### Fixed
+
+* Dependency updates: feat(github-action): update actions/setup-node action to v7.2.0 (#49)
+
 ## v1.11.1 - 2026-12-01
 
 ### Fixed
