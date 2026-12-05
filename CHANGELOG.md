@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.11.3 - 2026-12-05
+
+### Fixed
+
+* Dependency updates: fix(github-action): update astral-sh/setup-uv action to v10.4.1 (#51)
+
 ## v1.11.2 - 2026-12-02
 
 ### Fixed
