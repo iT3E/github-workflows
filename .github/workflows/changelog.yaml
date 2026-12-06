@@ -21,7 +21,7 @@ on:
         description: "Changie release."
         type: string
         # renovate: datasource=github-releases depName=miniscruff/changie
-        default: "v1.26.0"
+        default: "v1.27.0"
       runs-on:
         description: "Runner label for every job."
         type: string
