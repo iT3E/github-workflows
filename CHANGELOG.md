@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.11.4 - 2026-12-06
+
+### Fixed
+
+* Dependency updates: feat(github-release): update miniscruff/changie to v1.27.0 (#52)
+
 ## v1.11.3 - 2026-12-05
 
 ### Fixed
