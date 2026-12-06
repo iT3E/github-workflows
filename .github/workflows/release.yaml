@@ -81,7 +81,7 @@ on:
         description: "Changie release."
         type: string
         # renovate: datasource=github-releases depName=miniscruff/changie
-        default: "v1.26.0"
+        default: "v1.27.0"
       fragment-kind:
         description: "Kind of the fragment-body fragment (a kind in the caller's .changie.yaml)."
         type: string
