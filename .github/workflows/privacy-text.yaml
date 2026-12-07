@@ -19,11 +19,20 @@ name: "Privacy (comments)"
 #
 # The caller triggers on issue_comment, pull_request_review_comment,
 # pull_request_review and issues, and grants issues: write and
-# pull-requests: write. Keep it a separate workflow from privacy.yaml so a
+# pull-requests: write. With the environment input (one that only the
+# default branch and v* tags deploy to) the job takes PRIVACY_TERMS from
+# it; then the caller drops pull_request_review and
+# pull_request_review_comment, which run from the merge ref of the PR, and
+# keeps issue_comment and issues, which run from the default branch.
+# Keep it a separate workflow from privacy.yaml so a
 # skipped job here never stands in for the "privacy" check on a PR head.
 on:
   workflow_call:
     inputs:
+      environment:
+        description: "Environment that holds PRIVACY_TERMS, deployable from the default branch and v* tags only. Empty: none (the repository secret)."
+        type: string
+        default: ""
       runs-on:
         description: "Runner label for every job."
         type: string
@@ -45,6 +54,7 @@ jobs:
       github.event.sender.type != 'Bot' &&
       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
         github.event.comment.author_association || github.event.review.author_association || github.event.issue.author_association)
+    environment: ${{ inputs.environment }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
