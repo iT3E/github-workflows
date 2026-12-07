@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.12.0 - 2026-12-07
+
+### Added
+
+* privacy.yaml, image.yaml and privacy-text.yaml: an environment input, the environment that holds PRIVACY_TERMS (deployable from the default branch and v* tags only). privacy.yaml on pull_request_target checks out the head of the PR as data only and runs the checker and allow file of the default branch, and skips a PR from a fork; image.yaml uses the environment only on a run of main or a v* tag that is not pull_request. This repo's own privacy check runs on pull_request_target with the environment privacy (a fork PR on pull_request), and its comment check drops the two review events.
+
 ## v1.11.5 - 2026-12-06
 
 ### Fixed
