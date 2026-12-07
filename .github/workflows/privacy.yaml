@@ -27,6 +27,12 @@ name: "Privacy"
 # a change of the base. The owner and Renovate run the checker of the
 # branch, as before.
 #
+# A pull request with the list: privacy-pr.yaml, on workflow_run of the
+# caller's Privacy workflow, which then runs on pull_request with no secret
+# and no environment (allow-missing-terms) and only triggers it. GitHub
+# restricts pull_request_target on public repositories by default, so the
+# mode below runs only where an Actions policy allows that event.
+#
 # pull_request_target: a caller that keeps PRIVACY_TERMS in an environment
 # (the environment input) that only the default branch and v* tags deploy
 # to triggers this on pull_request_target, not pull_request. The workflow
