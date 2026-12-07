@@ -217,6 +217,16 @@ class PrivacyCheck(Clone):
         self.assertEqual(r[0].returncode, 1, r[0].stdout + r[0].stderr)
         self.assertIn("no main branch", r[0].stdout)
 
+    def test_a_checker_without_the_exec_bit_runs(self):
+        (self.dir / "bin" / "privacy-check").chmod(0o644)
+        self.git(self.dir, "add", "-A")
+        self.git(self.dir, "commit", "-q", "-m", "a checker written through the API")
+        self.commit("notes.txt", f"{TERM}\n")
+        for who in (OWNER, "example-app[bot]"):
+            r = self.check(self.pr_env(who))
+            self.assertEqual(r[0].returncode, 1, who + r[0].stdout + r[0].stderr)
+            self.assertIn("hit: notes.txt:1", r[0].stdout, who)
+
     def test_the_body_of_each_author_but_renovate_is_checked(self):
         text = (ROOT / ".github" / "workflows" / "privacy.yaml").read_text()
         self.assertIn("github.event.pull_request.user.login != 'renovate[bot]' && github.event.pull_request.body", text)
