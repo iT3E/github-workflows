@@ -132,11 +132,46 @@ jobs:
             fi
             main_ref="$default"
             echo "Not the owner or Renovate: the checker and the allow file of ${main_ref} check this branch."
-            if ! git show "${main_ref}:bin/privacy-check" > "${RUNNER_TEMP}/privacy-check"; then
-              echo "::error::no bin/privacy-check on ${main_ref}"
-              exit 1
+            # A checker that is a link on the default branch (mode 120000, as in
+            # app-repo-template) names a file relative to bin/: read that file
+            # of the default branch. A link out of the repository, to a missing
+            # file or to another link fails, as does no checker at all.
+            checker_path=bin/privacy-check
+            if [ "$(git --literal-pathspecs ls-tree "$main_ref" -- "$checker_path" | cut -d' ' -f1)" = 120000 ]; then
+              target="$(git show "${main_ref}:${checker_path}")"
+              case "$target" in
+                /*) echo "::error::bin/privacy-check on ${main_ref} links to an absolute path"; exit 1 ;;
+              esac
+              parts=()
+              IFS=/ read -r -a segments <<< "bin/${target}"
+              for segment in "${segments[@]}"; do
+                case "$segment" in
+                  "" | .) ;;
+                  ..)
+                    if [ "${#parts[@]}" -eq 0 ]; then
+                      echo "::error::bin/privacy-check on ${main_ref} links out of the repository"
+                      exit 1
+                    fi
+                    unset "parts[$((${#parts[@]} - 1))]"
+                    ;;
+                  *) parts+=("$segment") ;;
+                esac
+              done
+              checker_path="$(IFS=/; printf '%s' "${parts[*]}")"
+              if [ -z "$checker_path" ]; then
+                echo "::error::bin/privacy-check on ${main_ref} links out of the repository"
+                exit 1
+              fi
+              echo "bin/privacy-check on ${main_ref} links to ${checker_path}"
             fi
-            chmod +x "${RUNNER_TEMP}/privacy-check"
+            case "$(git --literal-pathspecs ls-tree "$main_ref" -- "$checker_path" | cut -d' ' -f1)" in
+              100644 | 100755) ;;
+              *)
+                echo "::error::no ${checker_path} on ${main_ref}"
+                exit 1
+                ;;
+            esac
+            git show "${main_ref}:${checker_path}" > "${RUNNER_TEMP}/privacy-check"
             checker="${RUNNER_TEMP}/privacy-check"
             mkdir -p .github
             if git cat-file -e "${main_ref}:.github/privacy-allow" 2>/dev/null; then
@@ -160,6 +195,8 @@ jobs:
             fi
           fi
           rc=0
-          "$checker" --commits "$range" || rc=$?
+          # Through bash, the interpreter of its shebang: a checker written
+          # through the GitHub API has no exec bit.
+          bash "$checker" --commits "$range" || rc=$?
           if [ "$rc" -eq 0 ] && [ "$marker" -ne 0 ]; then rc=1; fi
           exit "$rc"

@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'privacy.yaml, privacy-text.yaml and image.yaml (Privacy gate) run the caller''s bin/privacy-check through bash, the interpreter of its shebang, so a repository whose checker has no exec bit (a file written through the GitHub API has mode 100644) passes instead of failing with Permission denied. For an author that is not the owner or Renovate, privacy.yaml reads a checker that is a link on the default branch (app-repo-template''s bin/privacy-check) as the file the link names on the default branch, still never from the branch; a link out of the repository, to a missing file or to another link fails, and so does a default branch without the checker. tests/privacy/test_workflow_steps.py tests both'
+time: 2026-12-07T07:30:00.000000+00:00

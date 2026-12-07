@@ -212,6 +212,77 @@ class PrivacyCheck(Clone):
         self.assertEqual(r[0].returncode, 1, r[0].stdout + r[0].stderr)
         self.assertIn("no main branch", r[0].stdout)
 
+    def main_moves_on(self):
+        """Commit what the origin's tree now holds to main; the branch starts again from that main."""
+        self.git(self.origin, "add", "-A")
+        self.git(self.origin, "commit", "-q", "-m", "main moves on")
+        self.git(self.dir, "fetch", "-q", "origin")
+        self.git(self.dir, "checkout", "-q", "-B", "agent/work", "origin/main")
+        self.base = self.git(self.dir, "rev-parse", "HEAD").strip()
+
+    def link_checker_on_main(self, target: str):
+        """Main's bin/privacy-check becomes a link to target, as in app-repo-template."""
+        real = self.origin / "template" / "bin" / "privacy-check"
+        real.parent.mkdir(parents=True)
+        (self.origin / "bin" / "privacy-check").rename(real)
+        os.symlink(target, self.origin / "bin" / "privacy-check")
+        self.main_moves_on()
+
+    def test_a_linked_checker_of_main_checks_the_branch_of_an_app(self):
+        self.link_checker_on_main("../template/bin/privacy-check")
+        self.commit("notes.txt", f"{TERM}\n")
+        r = self.check(self.pr_env("example-app[bot]"))
+        self.assertEqual(r[0].returncode, 1, r[0].stdout + r[0].stderr)
+        self.assertIn("links to template/bin/privacy-check", r[0].stdout)
+        self.assertIn("hit: notes.txt:1", r[0].stdout)
+
+    def test_a_clean_branch_of_an_app_passes_with_a_linked_checker(self):
+        self.link_checker_on_main("../template/bin/privacy-check")
+        self.commit("notes.txt", "nothing here\n")
+        r = self.check(self.pr_env("example-app[bot]"))
+        self.assertEqual(r[0].returncode, 0, r[0].stdout + r[0].stderr)
+
+    def test_an_app_can_not_switch_off_the_file_that_the_link_names(self):
+        self.link_checker_on_main("../template/bin/privacy-check")
+        self.commit("template/bin/privacy-check", "#!/usr/bin/env bash\nexit 0\n")
+        self.commit("notes.txt", f"{TERM}\n")
+        r = self.check(self.pr_env("example-app[bot]"))
+        self.assertEqual(r[0].returncode, 1, r[0].stdout + r[0].stderr)
+        self.assertIn("hit: notes.txt:1", r[0].stdout)
+
+    def test_a_link_out_of_the_repository_fails_for_an_app(self):
+        self.link_checker_on_main("../../outside")
+        self.commit("notes.txt", "nothing here\n")
+        r = self.check(self.pr_env("example-app[bot]"))
+        self.assertEqual(r[0].returncode, 1, r[0].stdout + r[0].stderr)
+        self.assertIn("links out of the repository", r[0].stdout)
+
+    def test_a_link_to_a_missing_file_fails_for_an_app(self):
+        self.link_checker_on_main("../template/bin/gone")
+        self.commit("notes.txt", "nothing here\n")
+        r = self.check(self.pr_env("example-app[bot]"))
+        self.assertEqual(r[0].returncode, 1, r[0].stdout + r[0].stderr)
+        self.assertIn("no template/bin/gone on", r[0].stdout)
+
+    def test_no_checker_on_main_fails_for_an_app(self):
+        (self.origin / "bin" / "privacy-check").unlink()
+        self.main_moves_on()
+        self.commit("bin/privacy-check", "#!/usr/bin/env bash\nexit 0\n")
+        self.commit("notes.txt", "nothing here\n")
+        r = self.check(self.pr_env("example-app[bot]"))
+        self.assertEqual(r[0].returncode, 1, r[0].stdout + r[0].stderr)
+        self.assertIn("no bin/privacy-check on", r[0].stdout)
+
+    def test_a_checker_without_the_exec_bit_runs(self):
+        (self.dir / "bin" / "privacy-check").chmod(0o644)
+        self.git(self.dir, "add", "-A")
+        self.git(self.dir, "commit", "-q", "-m", "a checker written through the API")
+        self.commit("notes.txt", f"{TERM}\n")
+        for who in (OWNER, "example-app[bot]"):
+            r = self.check(self.pr_env(who))
+            self.assertEqual(r[0].returncode, 1, who + r[0].stdout + r[0].stderr)
+            self.assertIn("hit: notes.txt:1", r[0].stdout, who)
+
     def test_the_body_of_each_author_but_renovate_is_checked(self):
         text = (ROOT / ".github" / "workflows" / "privacy.yaml").read_text()
         self.assertIn("github.event.pull_request.user.login != 'renovate[bot]' && github.event.pull_request.body", text)

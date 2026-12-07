@@ -215,7 +215,14 @@ the `privacy:allow` marker, in any of its commits or in its tree, fails
 the job: an exception is the owner's. Such a PR must have the default
 branch as its base, or the job fails: a green check against another base
 could stay on the head after a change of the base. With no default
-branch to read from, the job fails too. An attributes file of the branch
+branch to read from, the job fails too. When `bin/privacy-check` of the
+default branch is a symbolic link (app-repo-template's points into
+`template/bin/`), the job reads the file it names on the default branch;
+a link out of the repository, to a missing file or to another link fails
+the job, and so does a default branch without the checker. Every
+reusable workflow runs the caller's `bin/privacy-check` through bash, so
+it needs no exec bit (a file written through the GitHub API has none).
+An attributes file of the branch
 (`* -diff`) can not hide a diff from the marker search: the job gives
 each path the default of git in the info file of the clone.
 Hits print as `hit: <where>`, with every term in `<where>` replaced by
