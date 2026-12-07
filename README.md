@@ -85,13 +85,13 @@ Every workflow also takes two inputs that its tables don't repeat:
 | `runs-on` | string | `ubuntu-latest` | runner label for every job |
 | `timeout-minutes` | number | per workflow, below | timeout for each job |
 
-`actionlint`, `changelog`, `labeler`, `privacy`, `privacy-text`,
+`actionlint`, `changelog`, `labeler`, `privacy`, `privacy-pr`, `privacy-text`,
 `release`, `secret-scan` and `sync-labels` need no Docker and no gh CLI:
 they run on a self-hosted runner image such as `ghcr.io/actions/actions-runner`
 (bash, git, curl, tar, perl and python3).
 
 The `timeout-minutes` defaults are 5 for `changelog`, `labeler`,
-`privacy`, `privacy-text` and `sync-labels`; 10 for `actionlint`,
+`privacy`, `privacy-pr`, `privacy-text` and `sync-labels`; 10 for `actionlint`,
 `secret-scan` and `zizmor`; 15 for `release`; 30 for `go`, `python` and `node`; and
 60 for `image`.
 
@@ -234,6 +234,11 @@ ships tags only). A repository where a GitHub App pushes branches also
 triggers it on pushes to the branches of the App, so a branch with no PR
 is checked too.
 
+A caller with the list in an environment checks pull requests with
+`privacy-pr.yaml` (below), on `workflow_run`. `pull_request_target` (the
+mode that follows) runs only where an Actions policy allows it: GitHub
+restricts that event on public repositories by default.
+
 A caller that keeps the list in an environment (the `environment` input)
 triggers it on `pull_request_target` instead of `pull_request`, since
 only a run of the default branch may deploy there. The workflow and the
@@ -243,6 +248,91 @@ branch run on it, whoever the author is. A PR from a fork is skipped on
 `pull_request_target`; the caller checks it on `pull_request` with
 `allow-missing-terms` (a fork gets no secret). A PR that changes the
 checker is checked by the default branch's version.
+
+### `privacy-pr.yaml`: the denylist on a pull request, from the default branch
+
+Job `privacy-pr`. Caller grants `contents: read`, `pull-requests: read` and
+`statuses: write`. Secret `PRIVACY_TERMS`. Input `environment` (the
+environment that holds the list, as in `privacy.yaml`; empty: none),
+besides `runs-on` and `timeout-minutes`. It posts the commit status
+**`privacy / pr`** on the head of the pull request: pending, then success or
+failure. A ruleset can require that context (source: GitHub Actions); it
+is the PR check with the list, since a `pull_request` run gets none.
+
+GitHub restricts `pull_request_target` on public repositories by default,
+and a `pull_request` run must not see the list: the branch decides what it
+runs. So a caller keeps `PRIVACY_TERMS` in an environment that only the
+default branch and `v*` tags deploy to, and has two workflows:
+
+- its `Privacy` workflow (`privacy.yaml`) on `pull_request` with no secret
+  and no environment (`allow-missing-terms`: the run warns and is the
+  trigger), and on pushes to `main` and `v*` tags with the environment;
+- a `Privacy (PR)` workflow on `workflow_run` of `Privacy` (types
+  `completed`) that calls this one. `workflow_run` runs the file of the
+  default branch, so the environment admits it, and no file of the branch
+  decides what runs.
+
+It acts on a run of the `pull_request` event whose head is in the
+repository; a PR from a fork gets no job and no status (its `Privacy` run
+warns, and a person reads it). It fails when that run didn't succeed, when
+no open PR of the repository has the head, or when a PR of the head has
+another base than the default branch. Otherwise it checks out the head by
+its SHA as data only (no credentials) and runs `bin/privacy-check` and
+`.github/privacy-allow` of the default branch (one level of symlink,
+resolved in its tree) on the files of the head, on the commits
+`<default>..<head>` and on the PR title and body (Renovate's title only),
+and fails a line with the `privacy:allow` marker that those commits add.
+Success only when that check ran and passed. A PR that changes the
+checker or this workflow is checked by the default branch's version. The
+API calls use curl, and python3 reads the JSON.
+
+```yaml
+# .github/workflows/privacy.yaml
+name: "Privacy"
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+permissions: {}
+jobs:
+  privacy:
+    name: privacy
+    permissions:
+      contents: read
+    uses: iT3E/github-workflows/.github/workflows/privacy.yaml@<sha> # vX.Y.Z
+    with:
+      allow-missing-terms: ${{ github.event_name == 'pull_request' }}
+      environment: ${{ github.event_name == 'push' && 'privacy' || '' }}
+    secrets:
+      PRIVACY_TERMS: ${{ github.event_name == 'push' && secrets.PRIVACY_TERMS || '' }}
+```
+
+```yaml
+# .github/workflows/privacy-pr.yaml
+name: "Privacy (PR)"
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] runs privacy-pr.yaml of the default branch: only a same-repository PR gets a job, its head is data only
+    workflows: ["Privacy"]
+    types: [completed]
+permissions: {}
+jobs:
+  privacy-pr:
+    name: privacy
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    uses: iT3E/github-workflows/.github/workflows/privacy-pr.yaml@<sha> # vX.Y.Z
+    with:
+      environment: privacy
+    secrets:
+      PRIVACY_TERMS: ${{ secrets.PRIVACY_TERMS }}
+```
+
+The `workflows:` name must be the `name:` of the `Privacy` workflow. A
+branch that renames it, or makes its run fail, gets no success status.
 
 ### `privacy-text.yaml`: the denylist on comments, reviews and issues
 
@@ -654,8 +744,9 @@ Every PR runs, with the workflows from the PR itself (local paths):
 - `Self: Actionlint`, `Self: Secret Scan` (betterleaks), `Self: Privacy`,
   `Self: Changelog`, `Self: Labeler`.
 
-`Self: Privacy (comments)`, `Self: Sync labels` and `Self: Release` run on
-their own events. Merge with `gh-merge-safe.sh <pr> iT3E/github-workflows`
+`Self: Privacy (comments)`, `Self: Privacy (PR)` (on `workflow_run` of
+`Self: Privacy`, the status `privacy / pr`), `Self: Sync labels` and
+`Self: Release` run on their own events. Merge with `gh-merge-safe.sh <pr> iT3E/github-workflows`
 once every check is green. Never push to `main`.
 
 ## Releasing
@@ -701,8 +792,9 @@ household details, or anything else that says who is who. Examples use
 - CI logs don't hide denylisted words: `bin/privacy-check` keeps them out of
   its own output, but a build or test that prints a file the owner allowed
   (`.github/privacy-allow`, or a `privacy:allow` line) prints it as it is.
-  Fork PRs get no secrets, so `Self: Privacy` warns instead of failing on
-  them.
+  A pull request run gets no secret, so `Self: Privacy` warns instead of
+  failing on it; `Self: Privacy (PR)` checks a PR of this repository from
+  main and posts `privacy / pr`. A fork's PR gets no such check.
 - Matching ignores case outside ASCII too, whatever the locale. A known
   limit: a letter written as a base letter plus a combining mark doesn't
   match the same letter written as one character (or the other way round),
