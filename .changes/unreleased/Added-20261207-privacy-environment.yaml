@@ -1,0 +1,3 @@
+kind: Added
+body: 'privacy.yaml, image.yaml and privacy-text.yaml: an environment input, the environment that holds PRIVACY_TERMS (deployable from the default branch and v* tags only). privacy.yaml on pull_request_target checks out the head of the PR as data only and runs the checker and allow file of the default branch, and skips a PR from a fork; image.yaml uses the environment only on a run of main or a v* tag that is not pull_request. This repo''s own privacy check runs on pull_request_target with the environment privacy (a fork PR on pull_request), and its comment check drops the two review events.'
+time: 2026-12-07T10:30:00.000000+00:00
