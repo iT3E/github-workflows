@@ -1,0 +1,290 @@
+---
+name: "Privacy (PR)"
+
+# Reusable (workflow_call): the denylist check of a pull request with
+# PRIVACY_TERMS, run from the default branch on workflow_run. One job,
+# "privacy-pr". It posts the commit status "privacy / pr" on the head of the
+# PR: pending, then success or failure. A ruleset can require that context.
+#
+# Why: GitHub restricts pull_request_target on public repositories by
+# default, and a pull_request run must not see the list, since the branch
+# decides what that run executes. So the caller's Privacy workflow
+# (privacy.yaml) runs on pull_request with no secret and no environment
+# (allow-missing-terms), and a second caller workflow, on workflow_run of
+# it (types: completed), calls this one. workflow_run runs the workflow of
+# the default branch, so an environment that only the default branch and v*
+# tags deploy to (the environment input) gives it the list, and no file of
+# the branch decides what runs.
+#
+# It acts on a run of the pull_request event whose head is in this
+# repository; a PR from a fork gets no job and no status here. Then it:
+#   - posts pending;
+#   - fails when the pull_request run didn't succeed, when no open PR of
+#     this repository has the head, or when a PR of the head has a base that
+#     is not the default branch;
+#   - checks out the head by its SHA as data only (no credentials);
+#   - runs bin/privacy-check of the default branch (one level of symlink,
+#     resolved in its tree, as privacy.yaml) with the .github/privacy-allow
+#     of the default branch on the files of the head, on the commits
+#     default..head (messages, author and committer identities) and on the
+#     PR title and body (Renovate's title only), and fails a line with the
+#     privacy:allow marker that those commits add;
+#   - posts success only when that check ran and passed, else failure.
+# The API calls use curl and the JSON is read with python3.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: "Environment that holds PRIVACY_TERMS, deployable from the default branch and v* tags only. Empty: none (the repository secret)."
+        type: string
+        default: ""
+      runs-on:
+        description: "Runner label for every job."
+        type: string
+        default: "ubuntu-latest"
+      timeout-minutes:
+        description: "Timeout for each job, in minutes."
+        type: number
+        default: 5
+    secrets:
+      PRIVACY_TERMS:
+        required: false
+
+permissions: {}
+
+jobs:
+  privacy-pr:
+    name: privacy-pr
+    # A pull_request run of a branch of this repository only: never a job
+    # with the secret for the head of a fork.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_repository.full_name == github.repository
+    environment: ${{ inputs.environment }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          HEAD_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The if of the job, again: the steps below act for a pull request
+          # of a branch of this repository only.
+          act=false
+          if [ "$EVENT_NAME" = workflow_run ] && [ "$RUN_EVENT" = pull_request ] && [ "$HEAD_REPO" = "$REPO" ]; then
+            if ! [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::the head of the run is not a commit SHA"
+              exit 1
+            fi
+            act=true
+          else
+            echo "Not a pull request of a branch of ${REPO}: nothing to check, and no status."
+          fi
+          echo "act=$act" >> "$GITHUB_OUTPUT"
+
+      - name: Pending
+        if: steps.plan.outputs.act == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -fsS -o /dev/null -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "Content-Type: application/json" \
+            "${GITHUB_API_URL}/repos/${REPO}/statuses/${HEAD_SHA}" \
+            -d "{\"state\":\"pending\",\"context\":\"privacy / pr\",\"description\":\"The privacy check of the default branch runs\",\"target_url\":\"${RUN_URL}\"}"
+
+      - name: Pull request
+        id: pr
+        if: steps.plan.outputs.act == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          PULL_REQUESTS: ${{ toJSON(github.event.workflow_run.pull_requests) }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$CONCLUSION" != success ]; then
+            echo "::error::the pull_request run of this head ended ${CONCLUSION:-without a conclusion}; fix it and push again"
+            exit 1
+          fi
+          api() {
+            curl -fsS \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${GITHUB_API_URL}/$1"
+          }
+          # The numbers of the open pull requests whose head is HEAD_SHA, from
+          # a JSON list on stdin (the event's, or the API's).
+          numbers() {
+            python3 -I -c '
+          import json, sys
+          for p in json.load(sys.stdin) or []:
+              if (p.get("head") or {}).get("sha") == sys.argv[1] and p.get("state", "open") == "open":
+                  n = p.get("number")
+                  if isinstance(n, int):
+                      print(n)
+          ' "$HEAD_SHA"
+          }
+          found="$(printf '%s' "${PULL_REQUESTS:-[]}" | numbers)"
+          if [ -z "$found" ]; then
+            # The event lists none: the open pull requests of the head, from the API.
+            found="$(api "repos/${REPO}/commits/${HEAD_SHA}/pulls" | numbers)"
+          fi
+          if [ -z "$found" ]; then
+            echo "::error::no open pull request of ${REPO} has the head ${HEAD_SHA}"
+            exit 1
+          fi
+          text="${RUNNER_TEMP}/privacy-pr-text"
+          : > "$text"
+          while IFS= read -r n; do
+            # Its head must be in this repository and its base the default
+            # branch; its title, and its body unless Renovate's (third-party
+            # release notes), go to the check.
+            api "repos/${REPO}/pulls/${n}" | python3 -I -c '
+          import json, sys
+          repo, default, out, n = sys.argv[1:5]
+          pr = json.load(sys.stdin)
+          head = ((pr.get("head") or {}).get("repo") or {}).get("full_name")
+          if head != repo:
+              print(f"::error::pull request {n} has its head in another repository")
+              sys.exit(1)
+          if (pr.get("base") or {}).get("ref") != default:
+              print(f"::error::the base of pull request {n} is not {default}; change the base to {default} and push again")
+              sys.exit(1)
+          with open(out, "a", encoding="utf-8") as f:
+              f.write((pr.get("title") or "") + "\n")
+              if (pr.get("user") or {}).get("login") != "renovate[bot]":
+                  f.write((pr.get("body") or "") + "\n")
+          ' "$REPO" "$DEFAULT_BRANCH" "$text" "$n"
+          done <<< "$found"
+          echo "Pull requests of this head: ${found//$'\n'/ }"
+
+      - name: Checkout
+        if: steps.plan.outputs.act == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The head of the PR, as data only: nothing of it runs (the Check
+          # step runs the default branch's checker).
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check
+        id: check
+        if: steps.plan.outputs.act == 'true'
+        env:
+          PRIVACY_TERMS: ${{ secrets.PRIVACY_TERMS }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -z "${PRIVACY_TERMS}" ]; then
+            echo "::error::PRIVACY_TERMS is not available to this run (the environment, or the caller's secrets:)"
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" != "$HEAD_SHA" ]; then
+            echo "::error::the checkout is not the head of the pull request"
+            exit 1
+          fi
+          main_ref="refs/remotes/origin/${DEFAULT_BRANCH}"
+          if ! git rev-parse -q --verify "$main_ref" >/dev/null; then
+            echo "::error::no ${DEFAULT_BRANCH} branch to read the checker from"
+            exit 1
+          fi
+          echo "The checker and the allow file of ${main_ref} check this head."
+          # bin/privacy-check of the default branch, or the file its symlink
+          # names there (app-repo-template's points into template/bin):
+          # git show of a symlink prints its target, not the script. One
+          # level, resolved in the tree of the default branch (never on the
+          # disk of the head), and it must stay inside the repository.
+          src=bin/privacy-check
+          if [ "$(git ls-tree "${main_ref}" -- "$src" | cut -d' ' -f1)" = 120000 ]; then
+            src="$(realpath -s -m --relative-to="$PWD" "$PWD/bin/$(git show "${main_ref}:${src}")")"
+            case "$src" in
+              ../*|/*) echo "::error::bin/privacy-check on ${main_ref} points outside the repository"; exit 1 ;;
+            esac
+          fi
+          case "$(git ls-tree "${main_ref}" -- "$src" | cut -d' ' -f1)" in
+            100644|100755) ;;
+            *) echo "::error::no bin/privacy-check on ${main_ref}"; exit 1 ;;
+          esac
+          if ! git show "${main_ref}:${src}" > "${RUNNER_TEMP}/privacy-check"; then
+            echo "::error::no bin/privacy-check on ${main_ref}"
+            exit 1
+          fi
+          chmod +x "${RUNNER_TEMP}/privacy-check"
+          checker="${RUNNER_TEMP}/privacy-check"
+          mkdir -p .github
+          if git cat-file -e "${main_ref}:.github/privacy-allow" 2>/dev/null; then
+            git show "${main_ref}:.github/privacy-allow" > .github/privacy-allow
+          else
+            rm -f .github/privacy-allow
+          fi
+          # An attributes file of the head ("* -diff") would show each file as
+          # binary to git, so to the marker search and to the scan. The info
+          # file of the clone wins over it and gives each path the default of git.
+          info="$(git rev-parse --git-path info)"
+          mkdir -p "$info"
+          printf '* !diff\n' >> "$info/attributes"
+          # Each commit of the head, and its tree: a marker that a later
+          # commit deletes still hides a line of an earlier one.
+          marker=0
+          if { git log -p --no-merges --no-color --no-ext-diff -U0 --format= "${main_ref}..HEAD" -- .
+               git diff --no-color --no-ext-diff -U0 "${main_ref}...HEAD" -- .; } |
+              grep -a -v '^+++ ' | grep -a '^+' | grep -a -F 'privacy:allow' >/dev/null; then
+            echo "::error::the branch adds a line with the privacy:allow marker; an exception is the owner's"
+            marker=1
+          fi
+          PRIVACY_EXTRA_TEXT="$(cat "${RUNNER_TEMP}/privacy-pr-text")"
+          export PRIVACY_EXTRA_TEXT
+          rc=0
+          "$checker" --commits "${main_ref}..HEAD" || rc=$?
+          if [ "$rc" -eq 0 ] && [ "$marker" -ne 0 ]; then rc=1; fi
+          exit "$rc"
+
+      - name: Result
+        if: always() && steps.plan.outputs.act == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_STATUS: ${{ job.status }}
+          PR_OUTCOME: ${{ steps.pr.outcome }}
+          CHECK_OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          # Success only when the check ran and passed; anything else fails.
+          if [ "$JOB_STATUS" = success ] && [ "$CHECK_OUTCOME" = success ]; then
+            state=success
+            description="No hit of the list in this head"
+          else
+            state=failure
+            if [ "$PR_OUTCOME" != success ]; then
+              description="This head can't be checked; see the run"
+            elif [ "$CHECK_OUTCOME" = failure ]; then
+              description="A hit or a new allow marker; see the run"
+            else
+              description="The check didn't finish; see the run"
+            fi
+          fi
+          curl -fsS -o /dev/null -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "Content-Type: application/json" \
+            "${GITHUB_API_URL}/repos/${REPO}/statuses/${HEAD_SHA}" \
+            -d "{\"state\":\"${state}\",\"context\":\"privacy / pr\",\"description\":\"${description}\",\"target_url\":\"${RUN_URL}\"}"
+          echo "privacy / pr: ${state}"
