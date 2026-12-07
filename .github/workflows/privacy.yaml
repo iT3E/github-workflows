@@ -207,6 +207,8 @@ jobs:
             fi
           fi
           rc=0
-          "$checker" --commits "$range" || rc=$?
+          # Through bash, the interpreter of its shebang: a checker written
+          # through the GitHub API has no exec bit.
+          bash "$checker" --commits "$range" || rc=$?
           if [ "$rc" -eq 0 ] && [ "$marker" -ne 0 ]; then rc=1; fi
           exit "$rc"
