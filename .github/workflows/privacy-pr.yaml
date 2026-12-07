@@ -251,7 +251,8 @@ jobs:
           PRIVACY_EXTRA_TEXT="$(cat "${RUNNER_TEMP}/privacy-pr-text")"
           export PRIVACY_EXTRA_TEXT
           rc=0
-          "$checker" --commits "${main_ref}..HEAD" || rc=$?
+          # Through bash, the interpreter of its shebang.
+          bash "$checker" --commits "${main_ref}..HEAD" || rc=$?
           if [ "$rc" -eq 0 ] && [ "$marker" -ne 0 ]; then rc=1; fi
           exit "$rc"
 

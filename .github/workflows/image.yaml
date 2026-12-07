@@ -178,10 +178,12 @@ jobs:
             echo "::error::PRIVACY_TERMS is not available to this run (pass it in the caller's secrets:)"
             exit 1
           fi
+          # Through bash, the interpreter of its shebang: a checker written
+          # through the GitHub API has no exec bit.
           if [ "$GATE" = "history" ]; then
-            bin/privacy-check --commits HEAD
+            bash bin/privacy-check --commits HEAD
           else
-            bin/privacy-check
+            bash bin/privacy-check
           fi
 
       - name: Set up Buildx
