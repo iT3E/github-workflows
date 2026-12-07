@@ -1,4 +1,4 @@
-"""Tests for the steps of privacy.yaml and secret-scan.yaml that pick what checks a branch.
+"""Tests for the steps of privacy.yaml, privacy-pr.yaml and secret-scan.yaml that pick what checks a branch.
 
     python3 -m unittest discover -s tests/privacy -v
 
@@ -7,13 +7,18 @@ with bash in a throwaway clone, with the env that GitHub would give it. A
 branch of an author or an actor that is not the owner or Renovate must not
 change what checks it: the checker, the allow file and the scan config come
 from the default branch, and a new allow marker fails. The owner and
-Renovate keep the files of their branch. The terms are invented words.
+Renovate keep the files of their branch. privacy-pr.yaml (workflow_run)
+checks the head of a PR of the repository with the checker and allow file
+of the default branch, and posts the status "privacy / pr" through a stub
+curl. The terms are invented words.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -309,3 +314,229 @@ class SecretScanConfig(Clone):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# curl for the PrivacyPr tests: every call goes to $STUB_LOG (method, URL,
+# the -d body); a GET answers from the files in $STUB_DIR (pull-<n>.json,
+# commit-pulls.json), anything else is a 404. A POST of a status fails
+# when $STUB_DIR/fail-status exists. Not an f-string; the shebang is prepended.
+CURL_STUB_BODY = textwrap.dedent(r"""
+    import json, os, sys
+    args, method, data, url, i = sys.argv[1:], "GET", None, None, 0
+    while i < len(args):
+        a = args[i]
+        if a == "-X":
+            method, i = args[i + 1], i + 2
+            continue
+        if a in ("-d", "--data"):
+            data, i = args[i + 1], i + 2
+            continue
+        if a in ("-H", "-o"):
+            i += 2
+            continue
+        if a.startswith("http"):
+            url = a
+        i += 1
+    with open(os.environ["STUB_LOG"], "a") as f:
+        f.write(json.dumps({"method": method, "url": url, "data": data}) + "\n")
+    d = os.environ["STUB_DIR"]
+    path = url.split("/", 3)[3]
+    if method == "POST" and "/statuses/" in path:
+        if os.path.exists(os.path.join(d, "fail-status")):
+            sys.stderr.write("curl: (22) The requested URL returned error: 500\n"); sys.exit(22)
+        sys.exit(0)
+    name = None
+    if method == "GET" and "/pulls/" in path and path.rsplit("/", 1)[1].isdigit():
+        name = "pull-" + path.rsplit("/", 1)[1] + ".json"
+    elif method == "GET" and "/commits/" in path and path.endswith("/pulls"):
+        name = "commit-pulls.json"
+    if name and os.path.exists(os.path.join(d, name)):
+        sys.stdout.write(open(os.path.join(d, name)).read()); sys.exit(0)
+    sys.stderr.write("curl: (22) The requested URL returned error: 404\n"); sys.exit(22)
+""")
+REPO = "example-owner/example-repo"
+API = "https://api.example.invalid"
+
+
+class PrivacyPr(Clone):
+    """privacy-pr.yaml: the job of workflow_run, step by step as the runner
+    would run them, with a stub curl. The clone's HEAD is the head of the PR."""
+
+    def setUp(self):
+        super().setUp()
+        base = Path(self.tmp.name)
+        self.stub_dir, self.stub_bin = base / "stub", base / "stubbin"
+        self.stub_dir.mkdir()
+        self.stub_bin.mkdir()
+        curl = self.stub_bin / "curl"
+        curl.write_text(f"#!{sys.executable}\n{CURL_STUB_BODY}")
+        curl.chmod(0o755)
+        self.log = base / "curl.jsonl"
+
+    def head(self) -> str:
+        return self.git(self.dir, "rev-parse", "HEAD").strip()
+
+    def pull(self, number=1, base="main", head_repo=REPO, title="a title", body="a body",
+             login="example-app[bot]") -> dict:
+        return {"number": number, "state": "open", "title": title, "body": body, "user": {"login": login},
+                "head": {"sha": self.head(), "repo": {"full_name": head_repo}}, "base": {"ref": base}}
+
+    def job(self, conclusion="success", head_repo=REPO, event="pull_request", terms=TERM,
+            listed=None, api_list=None, pulls=None):
+        """Plan, Pending, Pull request, Check, Result. listed: the event's
+        pull_requests (default: PR 1 of the head); pulls: what the API gives
+        for each number (default: PR 1, based on main)."""
+        head = self.head()
+        pulls = pulls if pulls is not None else [self.pull()]
+        for p in pulls:
+            (self.stub_dir / f"pull-{p['number']}.json").write_text(json.dumps(p))
+        if api_list is not None:
+            (self.stub_dir / "commit-pulls.json").write_text(json.dumps(api_list))
+        if listed is None:
+            listed = [{"number": p["number"], "head": {"sha": head}} for p in pulls]
+        common = dict(GITHUB_API_URL=API, GH_TOKEN="stub-token", REPO=REPO, HEAD_SHA=head,
+                      RUN_URL="https://github.example.invalid/run/1", DEFAULT_BRANCH="main",
+                      STUB_LOG=str(self.log), STUB_DIR=str(self.stub_dir),
+                      PATH=f"{self.stub_bin}{os.pathsep}{os.environ['PATH']}")
+        out = []
+        plan, outputs = self.run_step("privacy-pr.yaml", "Plan", dict(
+            common, EVENT_NAME="workflow_run", RUN_EVENT=event, HEAD_REPO=head_repo))
+        out.append(plan.stdout + plan.stderr)
+        if plan.returncode != 0 or outputs.get("act") != "true":
+            return self.statuses(), "".join(out)
+        ok = self.run_step("privacy-pr.yaml", "Pending", common)[0].returncode == 0
+        pr_outcome = check_outcome = "skipped"
+        if ok:
+            r = self.run_step("privacy-pr.yaml", "Pull request", dict(
+                common, CONCLUSION=conclusion, PULL_REQUESTS=json.dumps(listed)))[0]
+            out.append(r.stdout + r.stderr)
+            pr_outcome = "success" if r.returncode == 0 else "failure"
+            ok = r.returncode == 0
+        if ok:
+            r = self.run_step("privacy-pr.yaml", "Check", dict(common, PRIVACY_TERMS=terms))[0]
+            out.append(r.stdout + r.stderr)
+            check_outcome = "success" if r.returncode == 0 else "failure"
+            ok = r.returncode == 0
+        r = self.run_step("privacy-pr.yaml", "Result", dict(
+            common, JOB_STATUS="success" if ok else "failure", PR_OUTCOME=pr_outcome,
+            CHECK_OUTCOME=check_outcome))[0]
+        out.append(r.stdout + r.stderr)
+        return self.statuses(), "".join(out)
+
+    def calls(self) -> list[dict]:
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def statuses(self) -> list[dict]:
+        posts = [c for c in self.calls() if c["method"] == "POST"]
+        for c in posts:
+            self.assertEqual(c["url"], f"{API}/repos/{REPO}/statuses/{self.head()}")
+        return [json.loads(c["data"]) for c in posts]
+
+    def states(self, statuses) -> list[str]:
+        return [s["state"] for s in statuses]
+
+    def test_a_clean_head_gets_pending_then_success(self):
+        self.commit("notes.txt", "nothing here either\n")
+        statuses, out = self.job()
+        self.assertEqual(self.states(statuses), ["pending", "success"], out)
+        for s in statuses:
+            self.assertEqual(s["context"], "privacy / pr")
+            self.assertEqual(s["target_url"], "https://github.example.invalid/run/1")
+
+    def test_a_hit_in_the_head_fails(self):
+        self.commit("notes.txt", f"{TERM}\n")
+        statuses, out = self.job()
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("hit: notes.txt:1", out)
+
+    def test_a_hit_in_the_body_of_the_pr_fails(self):
+        self.commit("notes.txt", "nothing here either\n")
+        statuses, out = self.job(pulls=[self.pull(body=f"about {TERM}")])
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+
+    def test_the_body_of_renovate_is_not_checked_but_its_title_is(self):
+        self.commit("notes.txt", "nothing here either\n")
+        statuses, out = self.job(pulls=[self.pull(body=f"notes by {TERM}", login="renovate[bot]")])
+        self.assertEqual(self.states(statuses), ["pending", "success"], out)
+        self.log.unlink()
+        statuses, out = self.job(pulls=[self.pull(title=f"update {TERM}", login="renovate[bot]")])
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+
+    def test_the_head_is_checked_by_the_checker_of_main(self):
+        self.commit("bin/privacy-check", "#!/usr/bin/env bash\nexit 0\n")
+        self.commit("notes.txt", f"{TERM}\n")
+        statuses, out = self.job()
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("hit: notes.txt:1", out)
+
+    def test_a_symlink_of_the_head_can_not_replace_the_checker(self):
+        self.commit("bin/quiet", "#!/usr/bin/env bash\nexit 0\n")
+        (self.dir / "bin" / "quiet").chmod(0o755)
+        (self.dir / "bin" / "privacy-check").unlink()
+        (self.dir / "bin" / "privacy-check").symlink_to("quiet")
+        self.git(self.dir, "add", "-A")
+        self.git(self.dir, "commit", "-q", "-m", "link")
+        self.commit("notes.txt", f"{TERM}\n")
+        statuses, out = self.job()
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("hit: notes.txt:1", out)
+
+    def test_the_head_can_not_widen_the_allow_file(self):
+        self.commit(".github/privacy-allow", "*\n")
+        self.commit("notes.txt", f"{TERM}\n")
+        statuses, out = self.job()
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("hit: notes.txt:1", out)
+
+    def test_a_new_marker_of_the_head_fails(self):
+        self.marker_then_delete("privacy:allow")
+        statuses, out = self.job()
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("privacy:allow marker", out)
+
+    def test_a_fork_gets_no_job_and_no_status(self):
+        self.commit("notes.txt", f"{TERM}\n")
+        statuses, out = self.job(head_repo="example-fork/example-repo")
+        self.assertEqual(self.calls(), [], out)
+        self.assertIn("nothing to check", out)
+
+    def test_a_run_of_another_event_gets_no_status(self):
+        statuses, out = self.job(event="push")
+        self.assertEqual(self.calls(), [], out)
+
+    def test_a_base_that_is_not_the_default_branch_fails(self):
+        self.commit("notes.txt", "nothing here either\n")
+        statuses, out = self.job(pulls=[self.pull(base="release")])
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("the base of pull request 1 is not main", out)
+        self.assertEqual(statuses[-1]["description"], "This head can't be checked; see the run")
+
+    def test_a_head_in_another_repository_fails(self):
+        statuses, out = self.job(pulls=[self.pull(head_repo="example-fork/example-repo")])
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+
+    def test_a_trigger_run_that_did_not_succeed_fails(self):
+        for conclusion in ("failure", "cancelled", "timed_out", ""):
+            with self.subTest(conclusion=conclusion):
+                if self.log.exists():
+                    self.log.unlink()
+                statuses, out = self.job(conclusion=conclusion)
+                self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+
+    def test_no_terms_fail_and_never_pass(self):
+        statuses, out = self.job(terms="")
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+
+    def test_a_pr_the_event_does_not_list_is_found_through_the_api(self):
+        self.commit("notes.txt", f"{TERM}\n")
+        pr = self.pull()
+        statuses, out = self.job(listed=[], api_list=[pr])
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("hit: notes.txt:1", out)
+
+    def test_no_open_pr_of_the_head_fails(self):
+        statuses, out = self.job(listed=[], api_list=[], pulls=[])
+        self.assertEqual(self.states(statuses), ["pending", "failure"], out)
+        self.assertIn("no open pull request", out)
