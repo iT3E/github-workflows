@@ -1,11 +1,18 @@
 ---
 name: "Self: Privacy"
 
-# This repo's own use of the reusable workflow next to it (a local path, so
-# a PR runs the version it changes).
-# This repo is public; a fork PR has no PRIVACY_TERMS, so it warns
-# instead of failing (privacy-text and the push to main still check).
+# This repo's own use of the reusable workflow next to it (a local path).
+# A PR from this repository runs on pull_request_target: the workflow and
+# privacy.yaml come from main, the job takes PRIVACY_TERMS from the
+# environment privacy (main and v* tags only), and main's checker reads the
+# head as data. So a PR that changes privacy.yaml or bin/privacy-check is
+# checked by main's version; its own runs after the merge, on the push.
+# This repo is public; a PR from a fork has no PRIVACY_TERMS, so the job
+# privacy-fork checks it on pull_request and warns instead of failing
+# (privacy-text and the push to main still check).
 on:
+  pull_request_target: # zizmor: ignore[dangerous-triggers] the head is checked out as data only, by its SHA without credentials; the checker and allow file of main run (privacy.yaml), forks are skipped
+    types: [opened, synchronize, reopened, edited]
   pull_request:
     types: [opened, synchronize, reopened, edited]
   push:
@@ -16,10 +23,20 @@ permissions: {}
 jobs:
   privacy:
     name: privacy
+    if: github.event_name != 'pull_request'
     permissions:
       contents: read
     uses: ./.github/workflows/privacy.yaml
     with:
-      allow-missing-terms: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
+      environment: privacy
     secrets:
       PRIVACY_TERMS: ${{ secrets.PRIVACY_TERMS }}
+
+  privacy-fork:
+    name: privacy-fork
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork
+    permissions:
+      contents: read
+    uses: ./.github/workflows/privacy.yaml
+    with:
+      allow-missing-terms: true

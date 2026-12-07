@@ -186,6 +186,7 @@ cache.
 | `build-args` | string | empty | extra `KEY=value` lines |
 | `push-main` | boolean | `true` | push `:main` and `:sha-<short>` from `main`; `false` pushes only from `v*` tags |
 | `privacy-gate` | string | `tree` | `tree` or `history` |
+| `environment` | string | empty | the environment that holds `PRIVACY_TERMS`, deployable from the default branch and `v*` tags only; the job uses it on a run of `main` or a `v*` tag that isn't `pull_request`, so a PR build gets none. Empty: no environment |
 | `test-command` | string | empty | bash against the local build (`$IMAGE_REF`) before any push |
 | `postgres` | boolean | `false` | a throwaway Postgres service (trust auth, user and database `postgres`) on `127.0.0.1:5432`, as `$TEST_POSTGRES_URL`; containers reach it with `--network host` |
 | `postgres-version` | string | `18` (pinned) | Postgres image tag |
@@ -225,6 +226,7 @@ Hits print as `hit: <where>`, with every term in `<where>` replaced by
 | Input | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `allow-missing-terms` | boolean | `false` | warn and pass when the secret is missing (fork PRs on a public repo) |
+| `environment` | string | empty | the environment that holds `PRIVACY_TERMS`, deployable from the default branch and `v*` tags only. Empty: no environment |
 
 Callers trigger it on `pull_request` (types `opened`, `synchronize`,
 `reopened`, `edited`) and pushes to `main` (plus `v*` tags for a repo that
@@ -232,11 +234,22 @@ ships tags only). A repository where a GitHub App pushes branches also
 triggers it on pushes to the branches of the App, so a branch with no PR
 is checked too.
 
+A caller that keeps the list in an environment (the `environment` input)
+triggers it on `pull_request_target` instead of `pull_request`, since
+only a run of the default branch may deploy there. The workflow and the
+job then come from the default branch, the head of the PR is checked out
+by its SHA as data only, and the checker and allow file of the default
+branch run on it, whoever the author is. A PR from a fork is skipped on
+`pull_request_target`; the caller checks it on `pull_request` with
+`allow-missing-terms` (a fork gets no secret). A PR that changes the
+checker is checked by the default branch's version.
+
 ### `privacy-text.yaml`: the denylist on comments, reviews and issues
 
 Job `privacy-text`. Caller grants `contents: read`, `issues: write` and
-`pull-requests: write`. Secret `PRIVACY_TERMS`. No inputs besides
-`runs-on` and `timeout-minutes`.
+`pull-requests: write`. Secret `PRIVACY_TERMS`. Input `environment` (the
+environment that holds the list, as in `privacy.yaml`; empty: none),
+besides `runs-on` and `timeout-minutes`.
 
 GitHub can't refuse a comment, so this runs right after one is posted: a
 comment with a hit is deleted, a review body is replaced, and an issue
@@ -246,7 +259,10 @@ runs only for text by the repository's owner, members and collaborators
 skipped. A check that can't run fails the run and changes nothing. The API calls use curl. Callers trigger it on `issue_comment`,
 `pull_request_review_comment`, `pull_request_review` and `issues`. Keep it
 a separate caller workflow from `privacy.yaml`, so a skipped run here
-never stands in for the `privacy` check on a PR head.
+never stands in for the `privacy` check on a PR head. A caller with the
+`environment` input keeps only `issue_comment` and `issues`, which run
+from the default branch: the two review events run from the merge ref of
+the PR, which such an environment refuses.
 
 ### `secret-scan.yaml`: betterleaks
 

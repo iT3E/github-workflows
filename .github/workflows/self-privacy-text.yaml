@@ -1,15 +1,15 @@
 ---
 name: "Self: Privacy (comments)"
 
-# This repo's own use of the reusable workflow next to it (a local path, so
-# a PR runs the version it changes).
+# This repo's own use of the reusable workflow next to it (a local path).
+# Only the events that run from main: issue_comment and issues. The review
+# events (pull_request_review, pull_request_review_comment) run from the
+# merge ref of a PR, which the environment privacy (main and v* tags only)
+# refuses, and which a branch could change; review text isn't checked
+# here until a run from main covers it.
 on:
   issue_comment: # zizmor: ignore[dangerous-triggers] no PR code is checked out or run; comment text is only read as data
     types: [created, edited]
-  pull_request_review_comment:
-    types: [created, edited]
-  pull_request_review:
-    types: [submitted, edited]
   issues:
     types: [opened, edited]
 
@@ -23,5 +23,7 @@ jobs:
       issues: write
       pull-requests: write
     uses: ./.github/workflows/privacy-text.yaml
+    with:
+      environment: privacy
     secrets:
       PRIVACY_TERMS: ${{ secrets.PRIVACY_TERMS }}

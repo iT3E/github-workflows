@@ -16,6 +16,10 @@ name: "Image"
 # Before anything is pushed the caller's bin/privacy-check runs on the exact
 # tree (privacy-gate: tree) or on the whole history it ships (history), with
 # the caller's PRIVACY_TERMS secret. A missing secret fails the push.
+# With the environment input the job takes it from that environment (one
+# that only the default branch and v* tags deploy to) on a run of main or
+# a v* tag that isn't pull_request, the runs that can push; a PR build
+# gets no environment.
 #
 # test-command runs against a local build before the push; $IMAGE_REF is its
 # tag. With postgres: true a throwaway Postgres (trust auth, user and
@@ -59,6 +63,10 @@ on:
         description: "What bin/privacy-check covers before a push: tree, or history (every commit the tag ships)."
         type: string
         default: "tree"
+      environment:
+        description: "Environment that holds PRIVACY_TERMS, deployable from the default branch and v* tags only; the job uses it on a run of main or a v* tag that isn't pull_request. Empty: none (the repository secret)."
+        type: string
+        default: ""
       test-command:
         description: "Bash run against the locally built image ($IMAGE_REF) before any push. Empty: none."
         type: string
@@ -98,6 +106,7 @@ permissions: {}
 jobs:
   image:
     name: image
+    environment: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && inputs.environment || '' }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
