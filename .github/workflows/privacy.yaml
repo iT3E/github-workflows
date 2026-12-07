@@ -26,6 +26,15 @@ name: "Privacy"
 # base: a green check against another base could stay on the head after
 # a change of the base. The owner and Renovate run the checker of the
 # branch, as before.
+#
+# pull_request_target: a caller that keeps PRIVACY_TERMS in an environment
+# (the environment input) that only the default branch and v* tags deploy
+# to triggers this on pull_request_target, not pull_request. The workflow
+# then comes from the default branch, the head of the PR is checked out as
+# data only (its SHA, no credentials), and the checker and the allow file
+# of the default branch run on it, whoever the author is: no file of the
+# head runs. A PR from a fork is skipped there; the caller checks it on
+# pull_request, which gives a fork no secret (allow-missing-terms).
 on:
   workflow_call:
     inputs:
@@ -33,6 +42,10 @@ on:
         description: "Warn and pass when PRIVACY_TERMS is missing (fork PRs on a public repo). Default: fail."
         type: boolean
         default: false
+      environment:
+        description: "Environment that holds PRIVACY_TERMS, deployable from the default branch and v* tags only. Empty: none (the repository secret)."
+        type: string
+        default: ""
       runs-on:
         description: "Runner label for every job."
         type: string
@@ -50,6 +63,10 @@ permissions: {}
 jobs:
   privacy:
     name: privacy
+    # Under pull_request_target only a PR from this repository runs: no
+    # checkout of a fork's head where the secret is.
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository
+    environment: ${{ inputs.environment }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -58,6 +75,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # pull_request_target: the head of the PR, as data only (nothing
+          # of it runs: the Check step runs the default branch's checker).
+          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || '' }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -119,6 +139,11 @@ jobs:
           for person in $people; do
             [ "$person" = "$OWNER" ] || [ "$person" = "renovate[bot]" ] || trusted=false
           done
+          # pull_request_target: the secret is there for the default branch's
+          # code only, so its checker and allow file, whoever the author is.
+          if [ "$EVENT" = "pull_request_target" ]; then
+            trusted=false
+          fi
           checker=bin/privacy-check
           marker=0
           if [ "$trusted" != true ]; then
@@ -131,7 +156,7 @@ jobs:
               exit 1
             fi
             main_ref="$default"
-            echo "Not the owner or Renovate: the checker and the allow file of ${main_ref} check this branch."
+            echo "Not the owner or Renovate, or pull_request_target: the checker and the allow file of ${main_ref} check this branch."
             if ! git show "${main_ref}:bin/privacy-check" > "${RUNNER_TEMP}/privacy-check"; then
               echo "::error::no bin/privacy-check on ${main_ref}"
               exit 1
