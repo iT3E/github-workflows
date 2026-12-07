@@ -93,7 +93,8 @@ jobs:
             *) echo "::error::unsupported event $EVENT"; exit 1 ;;
           esac
           st=0
-          printf '%s' "$text" | bin/privacy-check --text || st=$?
+          # Through bash: a checker written through the GitHub API has no exec bit.
+          printf '%s' "$text" | bash bin/privacy-check --text || st=$?
           if [ "$st" -eq 0 ]; then
             exit 0
           fi
