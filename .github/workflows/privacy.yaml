@@ -157,7 +157,23 @@ jobs:
             fi
             main_ref="$default"
             echo "Not the owner or Renovate, or pull_request_target: the checker and the allow file of ${main_ref} check this branch."
-            if ! git show "${main_ref}:bin/privacy-check" > "${RUNNER_TEMP}/privacy-check"; then
+            # bin/privacy-check of the default branch, or the file its symlink
+            # names there (app-repo-template's points into template/bin):
+            # git show of a symlink prints its target, not the script. One
+            # level, resolved in the tree of the default branch (never on the
+            # disk of the head), and it must stay inside the repository.
+            src=bin/privacy-check
+            if [ "$(git ls-tree "${main_ref}" -- "$src" | cut -d' ' -f1)" = 120000 ]; then
+              src="$(realpath -s -m --relative-to="$PWD" "$PWD/bin/$(git show "${main_ref}:${src}")")"
+              case "$src" in
+                ../*|/*) echo "::error::bin/privacy-check on ${main_ref} points outside the repository"; exit 1 ;;
+              esac
+            fi
+            case "$(git ls-tree "${main_ref}" -- "$src" | cut -d' ' -f1)" in
+              100644|100755) ;;
+              *) echo "::error::no bin/privacy-check on ${main_ref}"; exit 1 ;;
+            esac
+            if ! git show "${main_ref}:${src}" > "${RUNNER_TEMP}/privacy-check"; then
               echo "::error::no bin/privacy-check on ${main_ref}"
               exit 1
             fi
