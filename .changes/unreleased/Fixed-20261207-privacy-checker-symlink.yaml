@@ -1,0 +1,3 @@
+kind: Fixed
+body: 'privacy.yaml: when the checker and the allow file of the default branch check a branch, a bin/privacy-check that is a symlink in that tree (app-repo-template points it into template/bin) is followed one level inside the repository. git show printed the link target instead, and the run failed with exit 127 on every PR of the template that is not the owner''s'
+time: 2026-12-07T12:40:00.000000+00:00
