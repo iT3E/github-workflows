@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.12.1 - 2026-12-07
+
+### Fixed
+
+* privacy.yaml: when the checker and the allow file of the default branch check a branch, a bin/privacy-check that is a symlink in that tree (app-repo-template points it into template/bin) is followed one level inside the repository. git show printed the link target instead, and the run failed with exit 127 on every PR of the template that is not the owner's
+
 ## v1.12.0 - 2026-12-07
 
 ### Added
