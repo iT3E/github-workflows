@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.13.1 - 2026-12-07
+
+### Fixed
+
+* image.yaml, privacy-text.yaml, privacy.yaml and privacy-pr.yaml run the checker as bash bin/privacy-check (the interpreter its shebang names), so a bin/privacy-check without the exec bit, as the GitHub API writes a new file, no longer fails with permission denied
+
 ## v1.13.0 - 2026-12-07
 
 ### Changed
