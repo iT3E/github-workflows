@@ -27,7 +27,7 @@ on:
         description: "golangci-lint release (v2.x; the repo's .golangci.yml is v2 format)."
         type: string
         # renovate: datasource=github-releases depName=golangci/golangci-lint
-        default: "v2.15.0"
+        default: "v2.16.0"
       test-command:
         description: "Test command (bash, in working-directory)."
         type: string
