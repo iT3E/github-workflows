@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.13.2 - 2026-12-10
+
+### Fixed
+
+* Dependency updates: feat(github-release): update golangci/golangci-lint to v2.16.0 (#59)
+
 ## v1.13.1 - 2026-12-07
 
 ### Fixed
