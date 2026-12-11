@@ -22,7 +22,7 @@ on:
         description: "shellcheck release tag, with or without the v, for the run: blocks."
         type: string
         # renovate: datasource=github-releases depName=koalaman/shellcheck
-        default: "v0.11.0"
+        default: "v0.12.0"
       runs-on:
         description: "Runner label for every job."
         type: string
