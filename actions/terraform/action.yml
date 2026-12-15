@@ -5,13 +5,14 @@ description: >-
   Written for public repos, whose job logs are public: the plan body is never
   printed, only counts and the addresses that change, and on failure only
   Terraform's error blocks. State can live anywhere the root's backend says
-  (for HCP Terraform state, pass tf-api-token).
+  (for HCP Terraform state, pass tf-api-token). An optional gate command
+  checks the saved plan between the plan and the apply.
 inputs:
   working-directory:
     description: The root module's directory, e.g. infrastructure/terraform/prod/dns
     required: true
   mode:
-    description: "plan or apply (apply plans first and applies only when there are changes)"
+    description: "plan or apply (apply plans first, runs the gate, and applies only when the plan has changes or imports)"
     required: true
   terraform-version:
     description: Terraform version for hashicorp/setup-terraform
@@ -27,13 +28,32 @@ inputs:
       overrides that only hold on the runner. Not for secrets.
     required: false
     default: ""
+  replace:
+    description: >-
+      Resource addresses to replace, one per line, each passed to the plan as
+      -replace=<address>. The gate and the apply see that same plan. A line
+      that is not an address (a space, or a leading "-") fails the step.
+    required: false
+    default: ""
+  gate-command:
+    description: >-
+      A command that checks the saved plan before any apply. bash runs it in
+      working-directory with TF_PLAN_JSON set to the path of the plan's JSON
+      (terraform show -json). A non-zero exit fails the action, and nothing
+      is applied. The JSON holds the plan's values: the command must never
+      print them. Empty: no gate.
+    required: false
+    default: ""
 outputs:
   summary:
     description: Markdown summary of the plan (counts, then one line per changed address)
     value: ${{ steps.plan.outputs.summary }}
   changes:
-    description: "true if the plan has changes"
+    description: "true if the plan has changes; a plan that only imports has changes too"
     value: ${{ steps.plan.outputs.changes }}
+  imports:
+    description: The number of resources the plan imports
+    value: ${{ steps.plan.outputs.imports }}
 runs:
   using: composite
   steps:
@@ -76,32 +96,65 @@ runs:
       env:
         TF_TOKEN_app_terraform_io: ${{ inputs.tf-api-token }}
         TF_IN_AUTOMATION: "true"
+        REPLACE: ${{ inputs.replace }}
       run: |
         # shellcheck disable=SC1091
         . "$RUNNER_TEMP/tf-vars"
+        # One -replace per address. Only the line number is printed for a bad
+        # line, in case it holds something that is not an address.
+        replace_args=()
+        address_re='^[A-Za-z_][^[:space:]]*$'
+        n=0
+        while IFS= read -r line || [ -n "$line" ]; do
+          n=$((n + 1))
+          line="${line#"${line%%[![:space:]]*}"}"
+          line="${line%"${line##*[![:space:]]}"}"
+          [ -z "$line" ] && continue
+          if [[ ! "$line" =~ $address_re ]]; then
+            echo "::error::replace line $n is not a resource address"
+            exit 1
+          fi
+          replace_args+=("-replace=$line")
+        done <<< "$REPLACE"
         set +e
         terraform plan -input=false -no-color -lock-timeout=5m -detailed-exitcode \
-          -out="$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.log" 2>&1
+          "${replace_args[@]}" -out="$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.log" 2>&1
         rc=$?
         set -e
         if [ "$rc" -eq 1 ]; then
           grep -E '^(│|Error)' "$RUNNER_TEMP/plan.log" || tail -5 "$RUNNER_TEMP/plan.log"
           exit 1
         fi
+        # The JSON holds the plan's values: only this action's steps and the
+        # gate read it, and the last step removes it.
+        (umask 077 && terraform show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/tfplan.json")
         # Moves (moved blocks) are no-op changes with a previous_address; list
-        # them too, since a moves-only plan still needs an apply.
-        terraform show -json "$RUNNER_TEMP/tfplan" | jq -r '
+        # them too, since a moves-only plan still needs an apply. Imports are
+        # counted, and an import that also changes is marked on its line; an
+        # import with no action is only counted, never listed.
+        jq -r '
           [.resource_changes[]? | select(.change.actions != ["no-op"])] as $c
           | [.resource_changes[]? | select(.previous_address != null and .previous_address != .address)] as $m
-          | "**Plan:** \($c | map(select(.change.actions | index("create"))) | length) to add, "
+          | [.resource_changes[]? | select(.change.importing != null)] as $i
+          | "**Plan:** "
+            + (if ($i | length) > 0 then "\($i | length) to import, " else "" end)
+            + "\($c | map(select(.change.actions | index("create"))) | length) to add, "
             + "\($c | map(select(.change.actions == ["update"])) | length) to change, "
             + "\($c | map(select(.change.actions | index("delete"))) | length) to destroy, "
             + "\($m | length) to move",
             "",
-            ($c[] | "- `\(.change.actions | join("/"))` \(.address)"),
+            ($c[] | "- `\(if .change.importing != null then "import/" else "" end)\(.change.actions | join("/"))` \(.address)"),
             ($m[] | "- `move` \(.previous_address) -> \(.address)")
-        ' > "$RUNNER_TEMP/summary.md"
-        echo "changes=$([ "$rc" -eq 2 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        ' "$RUNNER_TEMP/tfplan.json" > "$RUNNER_TEMP/summary.md"
+        imports="$(jq '[.resource_changes[]? | select(.change.importing != null)] | length' "$RUNNER_TEMP/tfplan.json")"
+        # A plan that only imports must apply too, whatever the exit code
+        # says of it: the imports reach the state only through an apply.
+        changes=false
+        if [ "$rc" -eq 2 ] || [ "$imports" -gt 0 ]; then
+          changes=true
+        fi
+        echo "changes=$changes" >> "$GITHUB_OUTPUT"
+        echo "imports=$imports" >> "$GITHUB_OUTPUT"
         {
           echo 'summary<<EOF_SUMMARY'
           cat "$RUNNER_TEMP/summary.md"
@@ -109,6 +162,18 @@ runs:
         } >> "$GITHUB_OUTPUT"
         cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
         cat "$RUNNER_TEMP/summary.md"
+
+    # Between the plan and the apply, on the same saved plan. A failure here
+    # stops the action, so the apply step never runs.
+    - name: Gate
+      if: inputs.gate-command != ''
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        GATE_COMMAND: ${{ inputs.gate-command }}
+      run: |
+        export TF_PLAN_JSON="$RUNNER_TEMP/tfplan.json"
+        bash -eo pipefail -c "$GATE_COMMAND"
 
     - name: Apply
       if: inputs.mode == 'apply' && steps.plan.outputs.changes == 'true'
@@ -124,3 +189,8 @@ runs:
           > "$RUNNER_TEMP/apply.log" 2>&1 || {
           grep -E '^(│|Error)' "$RUNNER_TEMP/apply.log" || tail -5 "$RUNNER_TEMP/apply.log"; exit 1; }
         grep -E '^Apply complete' "$RUNNER_TEMP/apply.log" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Remove the plan JSON
+      if: always()
+      shell: bash
+      run: rm -f "$RUNNER_TEMP/tfplan.json"
