@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.14.0 - 2026-12-15
+
+### Added
+
+* `actions/terraform`: the inputs `replace` and `gate-command` and the output `imports`. The summary counts the imports, a gate command checks the saved plan before any apply, and a plan that only imports applies.
+
 ## v1.13.3 - 2026-12-11
 
 ### Fixed

@@ -1,3 +1,0 @@
-kind: Added
-body: '`actions/terraform`: the inputs `replace` and `gate-command` and the output `imports`. The summary counts the imports, a gate command checks the saved plan before any apply, and a plan that only imports applies.'
-time: 2026-12-15T03:00:00.000000+00:00
