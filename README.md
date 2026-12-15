@@ -607,9 +607,11 @@ Output `comment-id`: the comment created or updated, empty if none.
 ### `actions/terraform`
 
 Plans one Terraform root, and with `mode: apply` applies it when the plan
-has changes. Written for public repos: the plan body never reaches the log,
-only counts and the changed addresses (including moves), and on failure only
-Terraform's error blocks. Needs `jq` (on GitHub's images) and whatever
+has changes or imports. Written for public repos: the plan body never reaches
+the log, only counts and the changed addresses (including moves and the count
+to import), and on failure only Terraform's error blocks. With
+`gate-command`, a command checks the saved plan between the plan and the
+apply, and a failure stops the action before anything applies. Needs `jq` (on GitHub's images) and whatever
 credentials the root's backend and providers read from the environment.
 
 | Input | Default | Meaning |
@@ -619,9 +621,14 @@ credentials the root's backend and providers read from the environment.
 | `terraform-version` | `1.17.1` | for hashicorp/setup-terraform |
 | `tf-api-token` | empty | HCP Terraform token, set as `TF_TOKEN_app_terraform_io` |
 | `tf-vars` | empty | `TF_VAR_<name>=<value>` lines for non-secret overrides; anything else fails the step |
+| `replace` | empty | resource addresses, one per line, each passed to the plan as `-replace`, so the gate and the apply see the same plan; a line that is not an address fails the step |
+| `gate-command` | empty | run by bash in `working-directory` after the plan, with `TF_PLAN_JSON` set to the path of the plan's JSON; a non-zero exit fails the action before the apply. The JSON holds the plan's values, so the command must not print them. The action removes the JSON at its end |
 
-Outputs `summary` (Markdown, also in the job summary) and `changes`
-(`true`/`false`). Post the summary with `actions/sticky-comment`.
+Outputs `summary` (Markdown, also in the job summary), `changes`
+(`true`/`false`; `true` also for a plan that only imports, so its apply
+runs) and `imports` (the number of resources the plan imports; the summary
+then starts with `N to import,`). Post the summary with
+`actions/sticky-comment`.
 
 ### `actions/workflow-conformance`
 
