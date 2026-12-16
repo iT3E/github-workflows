@@ -566,6 +566,23 @@ release commit:
 Their inputs and outputs are part of the interface, with the same semver
 rules as the workflows. Each one has a job in `self-test.yaml`.
 
+### `actions/environment-check`
+
+Checks through the GitHub API that each environment exists and has
+`reviewer` as a required reviewer, and that each admin environment also has
+no admin bypass and takes deployments only from the branch `main`. A missing
+environment or a failed read fails it too. Run it first in a job whose later
+jobs name these environments, before any cloud login: GitHub makes an
+unprotected environment when a job names one that does not exist. The job
+needs `actions: read`. `tests/environment-check` tests it with a fake API.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `environments` | empty | names, one per line, that need the reviewer |
+| `admin-environments` | empty | names that also need no admin bypass and main only |
+| `reviewer` | (required) | the login, e.g. `${{ github.repository_owner }}` |
+| `github-token` | `github.token` | the token of the reads |
+
 ### `actions/setup-flate`
 
 Installs [flate](https://github.com/home-operations/flate) (renders and
@@ -607,7 +624,7 @@ Output `comment-id`: the comment created or updated, empty if none.
 ### `actions/terraform`
 
 Plans one Terraform root, and with `mode: apply` applies it when the plan
-has changes or imports. Written for public repos: the plan body never reaches
+has changes, imports or moves. Written for public repos: the plan body never reaches
 the log, only counts and the changed addresses (including moves and the count
 to import), and on failure only Terraform's error blocks. With
 `gate-command`, a command checks the saved plan between the plan and the
@@ -617,18 +634,68 @@ credentials the root's backend and providers read from the environment.
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `working-directory` | (required) | the root module's directory |
-| `mode` | (required) | `plan` or `apply` |
+| `mode` | (required) | `plan` or `apply`, or a mode of the state move (below) |
 | `terraform-version` | `1.17.1` | for hashicorp/setup-terraform |
 | `tf-api-token` | empty | HCP Terraform token, set as `TF_TOKEN_app_terraform_io` |
 | `tf-vars` | empty | `TF_VAR_<name>=<value>` lines for non-secret overrides; anything else fails the step |
 | `replace` | empty | resource addresses, one per line, each passed to the plan as `-replace`, so the gate and the apply see the same plan; a line that is not an address fails the step |
-| `gate-command` | empty | run by bash in `working-directory` after the plan, with `TF_PLAN_JSON` set to the path of the plan's JSON; a non-zero exit fails the action before the apply. The JSON holds the plan's values, so the command must not print them. The action removes the JSON at its end |
+| `gate-command` | empty | run by bash in `working-directory` after the plan, with `TF_PLAN_JSON` set to the path of the plan's JSON; a non-zero exit fails the action before the apply. The JSON holds the plan's values, so the command must not print them. The action removes the JSON, the binary plan and the logs at its end |
 
 Outputs `summary` (Markdown, also in the job summary), `changes`
-(`true`/`false`; `true` also for a plan that only imports, so its apply
-runs) and `imports` (the number of resources the plan imports; the summary
+(`true`/`false`; `true` also for a plan that only imports or moves, so
+its apply runs) and `imports` (the number of resources the plan imports; the summary
 then starts with `N to import,`). Post the summary with
 `actions/sticky-comment`.
+
+#### The state move
+
+Further modes move the state of a root from HCP Terraform into the root's
+own backend, and apply a root only when its plan matches a checked plan
+(effort 0018 of tnwks-coe, Design Doc 4.1.13). The caller's workflow holds
+the approvals and the cloud logins; the action holds the HCP calls and the
+checks. Its script, `move.py`, is stdlib Python. It prints status codes and IDs,
+never a request or a response body, and sends the HCP token only to
+app.terraform.io and archivist.terraform.io. `tests/terraform-move` tests it with
+a fake HTTP transport and a fake `terraform`.
+
+| Mode | What it does | Needs |
+| --- | --- | --- |
+| `admin-check` | `plan`, with the gate; output `plan-hash` | `gate-command` |
+| `admin-apply` | plans again, stops unless `plan-hash` equals `expected-plan-hash`, gate, apply | `gate-command`, `expected-plan-hash` |
+| `move-check` | checks the workspace is locked, picks the baseline (the last version before `baseline-before`) and the latest version, matches the evidence of each version after the baseline, compares the 2 with `compare-script`, plans with refresh against the latest version on a local backend, and runs the move check and the gate. Outputs `version-id` and `sha256`. Writes no key | `hcp-*`, `baseline-before`, `evidence` (and `evidence-job` unless `remote-hand`) |
+| `move-write` | downloads `version-id` again, stops unless its SHA-256 is `expected-sha256`, checks the key is empty, pushes the state, reads it back and compares it, plans from the key, runs the move check and the gate, and applies the moves | `hcp-*`, `version-id`, `expected-sha256` |
+| `local-apply` | for a root that makes its own backend (bootstrap/state): applies on a new local state in runner temp, then copies it into the root's backend, reads it back and compares it. If a state is already in the key (a rerun after the copy), it applies nothing; output `in-key` | `gate-command` |
+| `remote-run` | checks auto-apply is off in `hcp-workspace` and `hcp-workspaces` (and with `min-terraform-version` the Terraform version of `hcp-workspace`), locks `hcp-workspaces`, runs the version check of `hcp-workspace` (unlocked), starts one run there from `upload-directory`, and runs the gate on its plan JSON. Output `run-id`; a fault discards the run | `hcp-*`, `baseline-before`, `evidence`, `upload-directory`, `gate-command` |
+| `remote-confirm` | applies `run-id`, checks the new state version comes from it, then locks `hcp-workspaces` | `hcp-*`, `run-id` |
+| `remote-discard` | discards (or cancels) `run-id` | `hcp-token`, `run-id` |
+| `workspace-delete` | deletes each of `hcp-workspaces` | `hcp-token`, `hcp-organization` |
+
+The move check passes only no-ops and moves: a create, update, delete,
+replace or import fails it, whatever the gate says. Each of these modes
+fails with `tf-api-token` (so Init, Plan and Apply never hold an HCP token), and
+each but the admin modes with `replace`. Only the steps that call the HCP
+API get `hcp-token`. The last step, pass or fail, removes the state files, the
+binary plan, the plan JSON and the logs from runner temp.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `hcp-token` | empty | HCP Terraform API token, in the HCP API steps only |
+| `hcp-organization`, `hcp-workspace` | empty | the organization, and the workspace of the root |
+| `hcp-workspaces` | empty | other workspaces, one per line: locked by `remote-run` and `remote-confirm`, deleted by `workspace-delete` |
+| `min-terraform-version` | empty | `remote-run`: the workspace must name an exact Terraform version at least this high; a constraint or none fails |
+| `baseline-before` | empty | ISO 8601 time; no kept version before it is a stop |
+| `evidence` | empty | `local-ci` (no HCP run, and a green apply job on main at its time), `remote-ci` (an HCP run whose apply comment names a commit on main, and that job), `remote-hand` (an HCP run by a user) |
+| `evidence-workflow`, `evidence-job` | `deploy.yaml`, empty | the workflow and the job name of the root's apply on main |
+| `github-token` | `github.token` | reads the jobs of that workflow (`actions: read`) |
+| `compare-script` | `bin/terraform-state-compare` | in the caller's checkout; prints names and equal or differ only |
+| `version-id`, `expected-sha256` | empty | `move-write`: the outputs of `move-check` |
+| `expected-plan-hash` | empty | `admin-apply`: the output of `admin-check` |
+| `run-id` | empty | `remote-confirm`, `remote-discard`: the output of `remote-run` |
+| `upload-directory` | empty | `remote-run`: the configuration to upload, relative to the checkout |
+
+Outputs, besides `summary`, `changes` and `imports`: `moves`, `plan-hash` (the
+SHA-256 of the sorted addresses and actions, no value), `baseline-id`,
+`version-id`, `sha256`, `run-id` and `in-key`.
 
 ### `actions/workflow-conformance`
 
