@@ -6,20 +6,31 @@ description: >-
   printed, only counts and the addresses that change, and on failure only
   Terraform's error blocks. State can live anywhere the root's backend says
   (for HCP Terraform state, pass tf-api-token). An optional gate command
-  checks the saved plan between the plan and the apply.
+  checks the saved plan between the plan and the apply. The move modes move
+  the state of a root from HCP Terraform into its own backend, and the admin
+  modes apply a plan only when its addresses and actions match a checked
+  plan (README, "The state move").
 inputs:
   working-directory:
     description: The root module's directory, e.g. infrastructure/terraform/prod/dns
     required: true
   mode:
-    description: "plan or apply (apply plans first, runs the gate, and applies only when the plan has changes or imports)"
+    description: >-
+      plan or apply (apply plans first, runs the gate, and applies only when
+      the plan has changes, imports or moves). The state move adds
+      admin-check, admin-apply, move-check, move-write, local-apply,
+      remote-run, remote-confirm, remote-discard and workspace-delete
+      (README, "The state move").
     required: true
   terraform-version:
     description: Terraform version for hashicorp/setup-terraform
     required: false
     default: "1.17.1"
   tf-api-token:
-    description: HCP Terraform (app.terraform.io) token, if the backend or providers need one
+    description: >-
+      HCP Terraform (app.terraform.io) token, if the backend or providers need
+      one. plan and apply only: each other mode fails with it, so Init, Plan
+      and Apply of a move never hold an HCP token.
     required: false
     default: ""
   tf-vars:
@@ -33,6 +44,7 @@ inputs:
       Resource addresses to replace, one per line, each passed to the plan as
       -replace=<address>. The gate and the apply see that same plan. A line
       that is not an address (a space, or a leading "-") fails the step.
+      plan, apply and the admin modes only.
     required: false
     default: ""
   gate-command:
@@ -41,23 +53,125 @@ inputs:
       working-directory with TF_PLAN_JSON set to the path of the plan's JSON
       (terraform show -json). A non-zero exit fails the action, and nothing
       is applied. The JSON holds the plan's values: the command must never
-      print them. Empty: no gate.
+      print them. Empty: no gate. Needed in admin-check, admin-apply,
+      local-apply and remote-run.
+    required: false
+    default: ""
+  hcp-token:
+    description: >-
+      HCP Terraform API token for the move and remote modes. Only the steps
+      that call the HCP API get it (in HCP_TOKEN); Init, Plan and Apply never
+      do. plan and apply fail with it.
+    required: false
+    default: ""
+  hcp-organization:
+    description: The HCP Terraform organization (move and remote modes)
+    required: false
+    default: ""
+  hcp-workspace:
+    description: The HCP Terraform workspace of the root (move-check, move-write, remote-run, remote-confirm)
+    required: false
+    default: ""
+  hcp-workspaces:
+    description: >-
+      Other workspaces, one per line. remote-run checks that auto-apply is off
+      in each and locks each before the run; remote-confirm locks each after
+      the apply; workspace-delete deletes each.
+    required: false
+    default: ""
+  baseline-before:
+    description: >-
+      move-check and remote-run: the baseline is the last state version made
+      before this time (ISO 8601). No kept version before it is a stop.
+    required: false
+    default: ""
+  evidence:
+    description: >-
+      move-check and remote-run: the evidence each version after the baseline
+      needs. local-ci: no HCP run, and a green apply job on main at its time.
+      remote-ci: an HCP run whose apply comment names a commit on main, and a
+      green apply job on main at its time. remote-hand: an HCP run by a user.
+    required: false
+    default: ""
+  evidence-workflow:
+    description: The workflow file whose apply jobs are the evidence (local-ci, remote-ci)
+    required: false
+    default: deploy.yaml
+  evidence-job:
+    description: The name of the root's apply job in evidence-workflow, e.g. "terraform / Apply Example"
+    required: false
+    default: ""
+  github-token:
+    description: Token for the evidence reads of the GitHub API (actions read)
+    required: false
+    default: ${{ github.token }}
+  compare-script:
+    description: >-
+      The state compare script in the caller's checkout (relative path). It
+      takes 2 state files, prints only names and equal or differ, and exits 0
+      (equal), 1 (differ) or 2 (error).
+    required: false
+    default: bin/terraform-state-compare
+  version-id:
+    description: move-write, the state version the check job checked
+    required: false
+    default: ""
+  expected-sha256:
+    description: move-write, the SHA-256 that the check job took of that version
+    required: false
+    default: ""
+  expected-plan-hash:
+    description: admin-apply, the plan-hash output of the admin-check job
+    required: false
+    default: ""
+  run-id:
+    description: remote-confirm and remote-discard, the run-id output of remote-run
+    required: false
+    default: ""
+  upload-directory:
+    description: >-
+      remote-run: the directory (relative to the checkout) uploaded as the
+      configuration of the run, the root of the workspace's working directory
     required: false
     default: ""
 outputs:
   summary:
     description: Markdown summary of the plan (counts, then one line per changed address)
-    value: ${{ steps.plan.outputs.summary }}
+    value: ${{ steps.summary.outputs.summary }}
   changes:
-    description: "true if the plan has changes; a plan that only imports has changes too"
-    value: ${{ steps.plan.outputs.changes }}
+    description: "true if the plan has changes; a plan that only imports or moves has changes too"
+    value: ${{ steps.summary.outputs.changes }}
   imports:
     description: The number of resources the plan imports
-    value: ${{ steps.plan.outputs.imports }}
+    value: ${{ steps.summary.outputs.imports }}
+  moves:
+    description: The number of resources the plan moves (moved blocks)
+    value: ${{ steps.summary.outputs.moves }}
+  plan-hash:
+    description: >-
+      The SHA-256 of the sorted list of the plan's addresses and actions
+      (imports and moves included, reads and no-ops left out). No value.
+    value: ${{ steps.summary.outputs.plan-hash }}
+  baseline-id:
+    description: move-check and remote-run, the baseline state version
+    value: ${{ steps.versions.outputs.baseline-id }}
+  version-id:
+    description: move-check, the trusted (latest) state version; move-write, the version it pushed
+    value: ${{ steps.versions.outputs.version-id || steps.download.outputs.version-id }}
+  sha256:
+    description: The SHA-256 of that version's state file
+    value: ${{ steps.versions.outputs.sha256 || steps.download.outputs.sha256 }}
+  run-id:
+    description: remote-run, the run that waits for a confirm
+    value: ${{ steps.run.outputs.run-id }}
+  in-key:
+    description: local-apply, true if a state was already in the key, so nothing was applied or copied
+    value: ${{ steps.key.outputs.in-key }}
 runs:
   using: composite
   steps:
     - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+      if: contains(fromJSON('["plan","apply","admin-check","admin-apply","move-check","move-write","local-apply"]'), inputs.mode)
       with:
         terraform_version: ${{ inputs.terraform-version }}
         terraform_wrapper: false
@@ -67,8 +181,62 @@ runs:
       env:
         TF_VARS: ${{ inputs.tf-vars }}
         MODE: ${{ inputs.mode }}
+        HAS_HCP_TOKEN: ${{ inputs.hcp-token != '' }}
+        HAS_TF_API_TOKEN: ${{ inputs.tf-api-token != '' }}
+        REPLACE: ${{ inputs.replace }}
+        GATE: ${{ inputs.gate-command }}
+        ORG: ${{ inputs.hcp-organization }}
+        WS: ${{ inputs.hcp-workspace }}
+        WORKSPACES: ${{ inputs.hcp-workspaces }}
+        BASELINE: ${{ inputs.baseline-before }}
+        EVIDENCE: ${{ inputs.evidence }}
+        EVIDENCE_JOB: ${{ inputs.evidence-job }}
+        COMPARE: ${{ inputs.compare-script }}
+        VERSION_ID: ${{ inputs.version-id }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+        EXPECTED_PLAN_HASH: ${{ inputs.expected-plan-hash }}
+        RUN_ID: ${{ inputs.run-id }}
+        UPLOAD_DIR: ${{ inputs.upload-directory }}
       run: |
-        case "$MODE" in plan|apply) ;; *) echo "::error::mode is plan or apply, not ${MODE}"; exit 1 ;; esac
+        fail() { echo "::error::$*"; exit 1; }
+        need() { for v in "$@"; do [ -n "${!v}" ] || fail "mode $MODE needs input $v"; done; }
+        hcp=false
+        case "$MODE" in
+          plan|apply) ;;
+          admin-check) need GATE ;;
+          admin-apply) need GATE EXPECTED_PLAN_HASH ;;
+          local-apply) need GATE COMPARE ;;
+          move-check) hcp=true; need ORG WS BASELINE EVIDENCE COMPARE
+            [ "$EVIDENCE" = remote-hand ] || need EVIDENCE_JOB ;;
+          move-write) hcp=true; need ORG WS VERSION_ID EXPECTED_SHA256 COMPARE ;;
+          remote-run) hcp=true; need ORG WS BASELINE EVIDENCE COMPARE UPLOAD_DIR GATE ;;
+          remote-confirm) hcp=true; need ORG WS RUN_ID ;;
+          remote-discard) hcp=true; need RUN_ID ;;
+          workspace-delete) hcp=true; need ORG WORKSPACES ;;
+          *) fail "mode is plan, apply, admin-check, admin-apply, move-check, move-write, local-apply, remote-run, remote-confirm, remote-discard or workspace-delete, not ${MODE}" ;;
+        esac
+        if [ "$hcp" = true ] && [ "$HAS_HCP_TOKEN" != true ]; then fail "mode $MODE needs hcp-token"; fi
+        if [ "$hcp" = false ] && [ "$HAS_HCP_TOKEN" = true ]; then fail "mode $MODE takes no hcp-token"; fi
+        case "$MODE" in
+          plan|apply) ;;
+          *) [ "$HAS_TF_API_TOKEN" = false ] || fail "mode $MODE takes no tf-api-token: the HCP token goes only to the HCP API steps (hcp-token)" ;;
+        esac
+        case "$MODE" in
+          plan|apply|admin-check|admin-apply) ;;
+          *) [ -z "$REPLACE" ] || fail "mode $MODE takes no replace" ;;
+        esac
+        [ -z "$EXPECTED_SHA256" ] || [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "expected-sha256 is not a SHA-256"
+        [ -z "$EXPECTED_PLAN_HASH" ] || [[ "$EXPECTED_PLAN_HASH" =~ ^[0-9a-f]{64}$ ]] || fail "expected-plan-hash is not a SHA-256"
+        case "$EVIDENCE" in ""|local-ci|remote-ci|remote-hand) ;; *) fail "evidence is local-ci, remote-ci or remote-hand" ;; esac
+        for p in "$COMPARE" "$UPLOAD_DIR"; do
+          case "$p" in /*|*..*) fail "compare-script and upload-directory are paths inside the checkout" ;; esac
+        done
+        case "$MODE" in
+          move-check|move-write|local-apply|remote-run)
+            [ -f "$GITHUB_WORKSPACE/$COMPARE" ] || fail "no compare script at $COMPARE" ;;
+        esac
+        # The files of a move: mode 700, removed by the last step.
+        install -d -m 700 "$RUNNER_TEMP/move"
         # Checked here, read by each step below (no GITHUB_ENV).
         : > "$RUNNER_TEMP/tf-vars"
         while IFS= read -r line; do
@@ -80,17 +248,163 @@ runs:
           printf 'export %q\n' "$line" >> "$RUNNER_TEMP/tf-vars"
         done <<< "$TF_VARS"
 
+    # remote-run (step 0): before the version check and the run, auto-apply
+    # must be off in each workspace, and each other workspace gets locked.
+    - name: HCP workspaces
+      if: inputs.mode == 'remote-run'
+      shell: bash
+      env:
+        HCP_TOKEN: ${{ inputs.hcp-token }}
+        ORG: ${{ inputs.hcp-organization }}
+        WS: ${{ inputs.hcp-workspace }}
+        WORKSPACES: ${{ inputs.hcp-workspaces }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/move.py" check-auto-apply --org "$ORG" --workspaces "$WS"$'\n'"$WORKSPACES"
+        if [ -n "$WORKSPACES" ]; then
+          python3 -I "$GITHUB_ACTION_PATH/move.py" lock --org "$ORG" --workspaces "$WORKSPACES"
+        fi
+
+    # The version check of Design Doc 4.1.6 of effort 0018 in tnwks-coe: the
+    # lock (move-check), the baseline and the latest version, the evidence of
+    # each version after the baseline, and the download of the 2.
+    - name: Version check
+      id: versions
+      if: inputs.mode == 'move-check' || inputs.mode == 'remote-run'
+      shell: bash
+      env:
+        HCP_TOKEN: ${{ inputs.hcp-token }}
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        ORG: ${{ inputs.hcp-organization }}
+        WS: ${{ inputs.hcp-workspace }}
+        BASELINE: ${{ inputs.baseline-before }}
+        EVIDENCE: ${{ inputs.evidence }}
+        EVIDENCE_WORKFLOW: ${{ inputs.evidence-workflow }}
+        EVIDENCE_JOB: ${{ inputs.evidence-job }}
+        REPO: ${{ github.repository }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        args=()
+        # The workspace of a remote run stays unlocked, so the run can start.
+        [ "$MODE" = remote-run ] && args+=(--no-lock-check)
+        python3 -I "$GITHUB_ACTION_PATH/move.py" version-check --org "$ORG" --workspace "$WS" \
+          --baseline-before "$BASELINE" --evidence "$EVIDENCE" --repo "$REPO" \
+          --workflow "$EVIDENCE_WORKFLOW" --job "$EVIDENCE_JOB" --out-dir "$RUNNER_TEMP/move" \
+          --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY" "${args[@]}"
+
+    - name: Compare the baseline and the latest version
+      if: steps.versions.outcome == 'success'
+      shell: bash
+      env:
+        COMPARE: ${{ inputs.compare-script }}
+        BASELINE_ID: ${{ steps.versions.outputs.baseline-id }}
+        VERSION_ID: ${{ steps.versions.outputs.version-id }}
+        MODE: ${{ inputs.mode }}
+      run: |
+        dir="$RUNNER_TEMP/move"
+        if [ "$BASELINE_ID" = "$VERSION_ID" ]; then
+          echo "No version after the baseline, so nothing to compare." | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          set +e
+          python3 -I "$GITHUB_WORKSPACE/$COMPARE" "$dir/baseline.tfstate" "$dir/latest.tfstate" > "$dir/compare.txt" 2>&1
+          rc=$?
+          set -e
+          if [ "$rc" -ge 2 ]; then
+            echo "::error::the compare script failed (exit $rc)"
+            exit 1
+          fi
+          # Names and equal or differ only: the script prints no value.
+          cat "$dir/compare.txt"
+          {
+            echo "**Compare of the baseline and the latest version** (names, and equal or differ):"
+            echo
+            echo '```text'
+            cat "$dir/compare.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+        rm -f "$dir/baseline.tfstate" "$dir/compare.txt"
+        if [ "$MODE" = move-check ]; then
+          mv "$dir/latest.tfstate" "$dir/state.tfstate"
+        else
+          rm -f "$dir/latest.tfstate"
+        fi
+
+    # move-write: the version that the check job checked, by its ID, and only
+    # if its SHA-256 is the same.
+    - name: Download the checked version
+      id: download
+      if: inputs.mode == 'move-write'
+      shell: bash
+      env:
+        HCP_TOKEN: ${{ inputs.hcp-token }}
+        ORG: ${{ inputs.hcp-organization }}
+        WS: ${{ inputs.hcp-workspace }}
+        VERSION_ID: ${{ inputs.version-id }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/move.py" download --org "$ORG" --workspace "$WS" --version "$VERSION_ID" \
+          --out "$RUNNER_TEMP/move/state.tfstate" --expect-sha256 "$EXPECTED_SHA256" \
+          --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+    # local-apply (step 0, bootstrap/state): if a state is already in the key
+    # (a rerun after the copy), nothing is applied or copied again.
+    - name: Is a state in the key
+      id: key
+      if: inputs.mode == 'local-apply'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        if terraform init -input=false -no-color > "$RUNNER_TEMP/init.log" 2>&1; then
+          python3 -I "$GITHUB_ACTION_PATH/move.py" key-state --dir . --github-output "$GITHUB_OUTPUT"
+        elif grep -qE 'NoSuchBucket|S3 bucket "[^"]*" does not exist' "$RUNNER_TEMP/init.log"; then
+          # The first apply makes the bucket, so no state can be in the key.
+          echo "The bucket of the key does not exist yet: no state in the key."
+          echo "in-key=false" >> "$GITHUB_OUTPUT"
+        else
+          grep -E '^(│|Error)' "$RUNNER_TEMP/init.log" || tail -5 "$RUNNER_TEMP/init.log"; exit 1
+        fi
+
+    # move-check plans against the downloaded file, and local-apply applies to
+    # a new file: a local backend in runner temp, through an override file
+    # that the last step removes.
+    - name: Local backend
+      if: inputs.mode == 'move-check' || (inputs.mode == 'local-apply' && steps.key.outputs.in-key == 'false')
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        printf 'terraform {\n  backend "local" {\n    path = "%s"\n  }\n}\n' "$RUNNER_TEMP/move/state.tfstate" > state_move_override.tf
+
     - name: Init
+      if: contains(fromJSON('["plan","apply","admin-check","admin-apply","move-check","move-write","local-apply"]'), inputs.mode) && steps.key.outputs.in-key != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
         TF_TOKEN_app_terraform_io: ${{ inputs.tf-api-token }}
       run: |
-        terraform init -input=false -no-color > "$RUNNER_TEMP/init.log" 2>&1 || {
-          grep -E '^(│|Error)' "$RUNNER_TEMP/init.log" || tail -5 "$RUNNER_TEMP/init.log"; exit 1; }
+        if [ -f state_move_override.tf ]; then
+          # The local backend takes none of the root backend's -backend-config.
+          env -u TF_CLI_ARGS_init terraform init -input=false -no-color -reconfigure > "$RUNNER_TEMP/init.log" 2>&1 || {
+            grep -E '^(│|Error)' "$RUNNER_TEMP/init.log" || tail -5 "$RUNNER_TEMP/init.log"; exit 1; }
+        else
+          terraform init -input=false -no-color > "$RUNNER_TEMP/init.log" 2>&1 || {
+            grep -E '^(│|Error)' "$RUNNER_TEMP/init.log" || tail -5 "$RUNNER_TEMP/init.log"; exit 1; }
+        fi
+
+    # move-write: into the empty key, then read back and compared. Each later
+    # step plans from the key.
+    - name: Push the state into its key
+      if: inputs.mode == 'move-write'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        COMPARE: ${{ inputs.compare-script }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/move.py" push-state --dir . --state "$RUNNER_TEMP/move/state.tfstate" \
+          --compare-script "$GITHUB_WORKSPACE/$COMPARE" --summary "$GITHUB_STEP_SUMMARY"
 
     - name: Plan
       id: plan
+      if: contains(fromJSON('["plan","apply","admin-check","admin-apply","move-check","move-write","local-apply"]'), inputs.mode) && steps.key.outputs.in-key != 'true'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -128,6 +442,34 @@ runs:
         # The JSON holds the plan's values: only this action's steps and the
         # gate read it, and the last step removes it.
         (umask 077 && terraform show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/tfplan.json")
+        echo "rc=$rc" >> "$GITHUB_OUTPUT"
+
+    # remote-run (step 0): one run from the checkout, which waits for a
+    # confirm. Its plan JSON goes where the Plan step puts one.
+    - name: Remote run
+      id: run
+      if: inputs.mode == 'remote-run'
+      shell: bash
+      env:
+        HCP_TOKEN: ${{ inputs.hcp-token }}
+        ORG: ${{ inputs.hcp-organization }}
+        WS: ${{ inputs.hcp-workspace }}
+        UPLOAD_DIR: ${{ inputs.upload-directory }}
+        SHA: ${{ github.sha }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/move.py" run-start --org "$ORG" --workspace "$WS" \
+          --upload-dir "$GITHUB_WORKSPACE/$UPLOAD_DIR" --plan-json "$RUNNER_TEMP/tfplan.json" \
+          --message "state move from $SHA" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+        echo "rc=2" >> "$GITHUB_OUTPUT"
+
+    - name: Summary
+      id: summary
+      if: steps.plan.outcome == 'success' || steps.run.outcome == 'success'
+      shell: bash
+      env:
+        RC: ${{ steps.plan.outputs.rc || steps.run.outputs.rc }}
+      run: |
+        plan="$RUNNER_TEMP/tfplan.json"
         # Moves (moved blocks) are no-op changes with a previous_address; list
         # them too, since a moves-only plan still needs an apply. Imports are
         # counted, and an import that also changes is marked on its line; an
@@ -145,28 +487,72 @@ runs:
             "",
             ($c[] | "- `\(if .change.importing != null then "import/" else "" end)\(.change.actions | join("/"))` \(.address)"),
             ($m[] | "- `move` \(.previous_address) -> \(.address)")
-        ' "$RUNNER_TEMP/tfplan.json" > "$RUNNER_TEMP/summary.md"
-        imports="$(jq '[.resource_changes[]? | select(.change.importing != null)] | length' "$RUNNER_TEMP/tfplan.json")"
-        # A plan that only imports must apply too, whatever the exit code
-        # says of it: the imports reach the state only through an apply.
+        ' "$plan" > "$RUNNER_TEMP/summary.md"
+        imports="$(jq '[.resource_changes[]? | select(.change.importing != null)] | length' "$plan")"
+        moves="$(jq '[.resource_changes[]? | select(.previous_address != null and .previous_address != .address)] | length' "$plan")"
+        # The hash of the addresses and actions, never of a value: the admin
+        # modes apply only a plan with the hash of the checked one.
+        plan_hash="$(jq -r '
+          [.resource_changes[]? | select(.mode != "data")
+           | select(.change.actions != ["no-op"] or .change.importing != null
+                    or (.previous_address != null and .previous_address != .address))
+           | "\(.change.actions | join("/"))\(if .change.importing != null then "+import" else "" end) \(.address)"
+             + (if .previous_address != null and .previous_address != .address then " <- \(.previous_address)" else "" end)
+          ] | sort | .[]' "$plan" | sha256sum | cut -d' ' -f1)"
+        # A plan that only imports or moves must apply too, whatever the exit
+        # code says of it: imports and moves reach the state only by an apply.
         changes=false
-        if [ "$rc" -eq 2 ] || [ "$imports" -gt 0 ]; then
+        if [ "$RC" = 2 ] || [ "$imports" -gt 0 ] || [ "$moves" -gt 0 ]; then
           changes=true
         fi
-        echo "changes=$changes" >> "$GITHUB_OUTPUT"
-        echo "imports=$imports" >> "$GITHUB_OUTPUT"
         {
+          echo "changes=$changes"
+          echo "imports=$imports"
+          echo "moves=$moves"
+          echo "plan-hash=$plan_hash"
           echo 'summary<<EOF_SUMMARY'
           cat "$RUNNER_TEMP/summary.md"
           echo 'EOF_SUMMARY'
         } >> "$GITHUB_OUTPUT"
         cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
         cat "$RUNNER_TEMP/summary.md"
+        echo "Plan hash: $plan_hash"
+
+    # The move modes: a move plans no create, update, delete, replace or
+    # import, and passes only no-ops and moves (Design Doc 4.1.6 of effort
+    # 0018). Beside the gate-command, whatever the caller's gate is.
+    - name: Move check
+      if: inputs.mode == 'move-check' || inputs.mode == 'move-write'
+      shell: bash
+      run: |
+        bad="$(jq '[.resource_changes[]? | select(.mode != "data")
+                    | select(.change.actions != ["no-op"] or .change.importing != null)] | length' "$RUNNER_TEMP/tfplan.json")"
+        moves="$(jq '[.resource_changes[]? | select(.previous_address != null and .previous_address != .address)] | length' "$RUNNER_TEMP/tfplan.json")"
+        if [ "$bad" -gt 0 ]; then
+          echo "::error::Move check: fail. $bad change(s) or import(s); a move plans only no-ops and moves"
+          echo "**Move check: fail.** $bad change(s) or import(s); a move plans only no-ops and moves." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+        echo "Move check: pass. $moves to move, no other change." | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - name: Plan hash check
+      if: inputs.mode == 'admin-apply'
+      shell: bash
+      env:
+        GOT: ${{ steps.summary.outputs.plan-hash }}
+        WANT: ${{ inputs.expected-plan-hash }}
+      run: |
+        if [ "$GOT" != "$WANT" ]; then
+          echo "::error::the addresses and actions of this plan differ from the checked plan"
+          echo "**Plan hash check: fail.** This plan differs from the checked plan." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
+        fi
+        echo "Plan hash check: pass." | tee -a "$GITHUB_STEP_SUMMARY"
 
     # Between the plan and the apply, on the same saved plan. A failure here
     # stops the action, so the apply step never runs.
     - name: Gate
-      if: inputs.gate-command != ''
+      if: inputs.gate-command != '' && steps.summary.outcome == 'success'
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -176,7 +562,9 @@ runs:
         bash -eo pipefail -c "$GATE_COMMAND"
 
     - name: Apply
-      if: inputs.mode == 'apply' && steps.plan.outputs.changes == 'true'
+      if: >-
+        steps.summary.outputs.changes == 'true' &&
+        contains(fromJSON('["apply","admin-apply","local-apply","move-write"]'), inputs.mode)
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
@@ -190,7 +578,67 @@ runs:
           grep -E '^(│|Error)' "$RUNNER_TEMP/apply.log" || tail -5 "$RUNNER_TEMP/apply.log"; exit 1; }
         grep -E '^Apply complete' "$RUNNER_TEMP/apply.log" | tee -a "$GITHUB_STEP_SUMMARY"
 
-    - name: Remove the plan JSON
+    # local-apply: the new local state into the root's own backend, then read
+    # back and compared. A fault stops the job here, before any later step.
+    - name: Copy the state into its key
+      if: inputs.mode == 'local-apply' && steps.key.outputs.in-key == 'false'
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        COMPARE: ${{ inputs.compare-script }}
+      run: |
+        rm -f state_move_override.tf
+        terraform init -input=false -no-color -reconfigure > "$RUNNER_TEMP/init.log" 2>&1 || {
+          grep -E '^(│|Error)' "$RUNNER_TEMP/init.log" || tail -5 "$RUNNER_TEMP/init.log"; exit 1; }
+        python3 -I "$GITHUB_ACTION_PATH/move.py" push-state --dir . --state "$RUNNER_TEMP/move/state.tfstate" \
+          --compare-script "$GITHUB_WORKSPACE/$COMPARE" --summary "$GITHUB_STEP_SUMMARY"
+
+    - name: Confirm the run
+      if: inputs.mode == 'remote-confirm'
+      shell: bash
+      env:
+        HCP_TOKEN: ${{ inputs.hcp-token }}
+        ORG: ${{ inputs.hcp-organization }}
+        WS: ${{ inputs.hcp-workspace }}
+        WORKSPACES: ${{ inputs.hcp-workspaces }}
+        RUN_ID: ${{ inputs.run-id }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/move.py" run-apply --org "$ORG" --workspace "$WS" --run "$RUN_ID" \
+          --summary "$GITHUB_STEP_SUMMARY"
+        if [ -n "$WORKSPACES" ]; then
+          python3 -I "$GITHUB_ACTION_PATH/move.py" lock --org "$ORG" --workspaces "$WORKSPACES"
+        fi
+
+    # remote-discard, and a remote run that failed after it started (the
+    # gate included): discarded by its ID, so it never waits for a confirm.
+    - name: Discard the run
+      if: >-
+        inputs.mode == 'remote-discard' ||
+        (inputs.mode == 'remote-run' && failure() && steps.run.outputs.run-id != '')
+      shell: bash
+      env:
+        HCP_TOKEN: ${{ inputs.hcp-token }}
+        RUN_ID: ${{ inputs.run-id || steps.run.outputs.run-id }}
+      run: python3 -I "$GITHUB_ACTION_PATH/move.py" run-discard --run "$RUN_ID"
+
+    - name: Delete the workspaces
+      if: inputs.mode == 'workspace-delete'
+      shell: bash
+      env:
+        HCP_TOKEN: ${{ inputs.hcp-token }}
+        ORG: ${{ inputs.hcp-organization }}
+        WORKSPACES: ${{ inputs.hcp-workspaces }}
+      run: python3 -I "$GITHUB_ACTION_PATH/move.py" delete-workspaces --org "$ORG" --workspaces "$WORKSPACES"
+
+    # Each mode, pass or fail: the state files, the binary plan, the plan JSON
+    # and the logs, which can hold values, and the override file.
+    - name: Remove the state and plan files
       if: always()
       shell: bash
-      run: rm -f "$RUNNER_TEMP/tfplan.json"
+      env:
+        WD: ${{ inputs.working-directory }}
+      run: |
+        rm -rf "$RUNNER_TEMP/move"
+        rm -f "$RUNNER_TEMP/tfplan" "$RUNNER_TEMP/tfplan.json" "$RUNNER_TEMP/summary.md" \
+          "$RUNNER_TEMP/init.log" "$RUNNER_TEMP/plan.log" "$RUNNER_TEMP/apply.log"
+        rm -f "$GITHUB_WORKSPACE/$WD/state_move_override.tf"

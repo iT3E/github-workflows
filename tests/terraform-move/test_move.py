@@ -1,0 +1,514 @@
+"""Tests for actions/terraform/move.py, against a fake transport: no network,
+example values only.
+
+    python3 -m unittest discover -s tests/terraform-move -v
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import hashlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import re
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+loader = importlib.machinery.SourceFileLoader("move", str(ROOT / "actions/terraform/move.py"))
+spec = importlib.util.spec_from_loader("move", loader)
+move = importlib.util.module_from_spec(spec)
+sys.modules["move"] = move
+loader.exec_module(move)
+
+TOKEN = "example-hcp-token-value"
+GH_TOKEN = "example-github-token-value"
+STATE = b'{"version": 4, "serial": 9, "outputs": {"x": {"value": "example-state-value"}}}'
+SECRET_BODY = "example-body-value"
+SHA = "a" * 40
+
+
+def ws(locked=True, auto=False, wid="ws-example1"):
+    return {"data": {"id": wid, "attributes": {"locked": locked, "auto-apply": auto}}}
+
+
+def sv(vid, serial, created, run=None, creator="user-example1", ctype="users", wid="ws-example1"):
+    rel = {"workspace": {"data": {"id": wid, "type": "workspaces"}}}
+    rel["run"] = {"data": {"id": run, "type": "runs"} if run else None}
+    rel["created-by"] = {"data": {"id": creator, "type": ctype} if creator else None}
+    return {"id": vid, "attributes": {"serial": serial, "created-at": created,
+                                      "hosted-state-download-url": f"https://archivist.terraform.io/v1/object/{vid}?sig=x"},
+            "relationships": rel}
+
+
+class Fake:
+    """Routes (method, regex of the URL) to responses, in order."""
+
+    def __init__(self, routes):
+        self.routes = [(m, re.compile(r), list(rs) if isinstance(rs, list) else [rs]) for m, r, rs in routes]
+        self.calls = []
+
+    def __call__(self, method, url, headers, data):
+        self.calls.append((method, url, dict(headers), data))
+        for m, r, rs in self.routes:
+            if m == method and r.search(url):
+                resp = rs.pop(0) if len(rs) > 1 else rs[0]
+                if isinstance(resp, move.Response):
+                    return resp
+                status, body = resp
+                return move.Response(status, body if isinstance(body, bytes) else json.dumps(body).encode(),
+                                     {"Location": body} if status in (301, 302, 307) else {})
+        raise AssertionError(f"no route for {method} {url}")
+
+
+def clients(routes, gh_routes=()):
+    logs = []
+    hcp = move.Client("HCP", move.HCP_API, TOKEN, move.HCP_TOKEN_HOSTS, {}, transport=Fake(routes),
+                      log=logs.append, sleep=lambda s: None)
+    gh = move.Client("GitHub", move.GITHUB_API, GH_TOKEN, move.GITHUB_TOKEN_HOSTS, {}, transport=Fake(gh_routes),
+                     log=logs.append, sleep=lambda s: None)
+    return hcp, gh, logs
+
+
+def run_main(argv, hcp, gh=None):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = move.main(argv, hcp=hcp, gh=gh)
+    return code, out.getvalue() + err.getvalue()
+
+
+VERSIONS = {"data": [
+    sv("sv-new2", 12, "2026-12-10T10:00:30Z"),
+    sv("sv-old1", 10, "2026-11-20T10:00:00Z"),
+    sv("sv-new1", 11, "2026-12-01T09:00:30Z"),
+    sv("sv-old0", 9, "2026-10-01T10:00:00Z"),
+], "meta": {"pagination": {"next-page": None}}}
+
+
+def job(jid, start, end, concl="success", name="terraform / Apply Healthchecks", run=7):
+    return {"id": jid, "run_id": run, "name": name, "conclusion": concl, "started_at": start, "completed_at": end}
+
+
+GH_JOBS = [
+    ("GET", r"/actions/workflows/deploy\.yaml/runs", (200, {"workflow_runs": [{"id": 7, "head_branch": "main"}]})),
+    ("GET", r"/actions/runs/7/jobs", (200, {"jobs": [
+        job(1, "2026-12-01T08:59:00Z", "2026-12-01T09:01:00Z"),
+        job(2, "2026-12-10T09:59:00Z", "2026-12-10T10:01:00Z"),
+        job(3, "2026-12-10T09:59:00Z", "2026-12-10T10:01:00Z", name="terraform / Apply Other"),
+    ]})),
+]
+
+
+class Baseline(unittest.TestCase):
+    def test_pick(self):
+        hcp, _, _ = clients([("GET", r"/state-versions\?", (200, VERSIONS))])
+        vs = move.list_versions(hcp, "example-org", "example-ws")
+        self.assertEqual([v.id for v in vs], ["sv-old0", "sv-old1", "sv-new1", "sv-new2"])
+        b, latest, after = move.pick(vs, move.when("2026-11-26T00:00:00Z"))
+        self.assertEqual((b.id, latest.id, [v.id for v in after]), ("sv-old1", "sv-new2", ["sv-new1", "sv-new2"]))
+
+    def test_pagination(self):
+        p1 = {"data": [sv("sv-a", 1, "2026-10-01T00:00:00Z")], "meta": {"pagination": {"next-page": 2}}}
+        p2 = {"data": [sv("sv-b", 2, "2026-12-01T00:00:00Z")], "meta": {"pagination": {"next-page": None}}}
+        hcp, _, _ = clients([("GET", r"page%5Bnumber%5D=1", (200, p1)), ("GET", r"page%5Bnumber%5D=2", (200, p2))])
+        self.assertEqual([v.id for v in move.list_versions(hcp, "o", "w")], ["sv-a", "sv-b"])
+
+    def test_no_baseline_is_a_stop(self):
+        vs = [move.Version("sv-a", 1, move.when("2026-12-01T00:00:00Z"), None, None, None)]
+        with self.assertRaises(move.CheckFailed):
+            move.pick(vs, move.when("2026-11-26T00:00:00Z"))
+        with self.assertRaises(move.CheckFailed):
+            move.pick([], move.when("2026-11-26T00:00:00Z"))
+
+    def test_baseline_is_latest(self):
+        vs = [move.Version("sv-a", 1, move.when("2026-10-01T00:00:00Z"), None, None, None)]
+        b, latest, after = move.pick(vs, move.when("2026-11-26T00:00:00Z"))
+        self.assertEqual((b.id, latest.id, after), ("sv-a", "sv-a", []))
+
+
+class Evidence(unittest.TestCase):
+    def versions(self, **kw):
+        return [move.Version("sv-new1", 11, move.when("2026-12-01T09:00:30Z"), kw.get("run"), "user-x", "users"),
+                move.Version("sv-new2", 12, move.when("2026-12-10T10:00:30Z"), kw.get("run"), "user-x", "users")]
+
+    def test_local_ci_matches_green_jobs(self):
+        hcp, gh, _ = clients([], GH_JOBS)
+        rows = move.evidence(hcp, gh, "local-ci", self.versions(), "o/r", "deploy.yaml", "terraform / Apply Healthchecks")
+        self.assertEqual([r.ok for r in rows], [True, True])
+        self.assertIn("apply job 1 of run 7", rows[0].evidence)
+
+    def test_local_ci_without_a_job_fails(self):
+        routes = [GH_JOBS[0], ("GET", r"/actions/runs/7/jobs", (200, {"jobs": [
+            job(1, "2026-12-01T08:59:00Z", "2026-12-01T09:01:00Z", concl="failure")]}))]
+        hcp, gh, _ = clients([], routes)
+        rows = move.evidence(hcp, gh, "local-ci", self.versions(), "o/r", "deploy.yaml", "terraform / Apply Healthchecks")
+        self.assertEqual([r.ok for r in rows], [False, False])
+
+    def test_local_ci_with_an_hcp_run_fails(self):
+        hcp, gh, _ = clients([], GH_JOBS)
+        rows = move.evidence(hcp, gh, "local-ci", self.versions(run="run-x1"), "o/r", "deploy.yaml", "j")
+        self.assertFalse(any(r.ok for r in rows))
+
+    def test_remote_ci(self):
+        comments = (200, {"data": [{"attributes": {"body": f"Apply Run from GitHub Actions CI {SHA}"}}]})
+        gh_routes = [("GET", r"/compare/", (200, {"status": "ahead"}))] + GH_JOBS
+        hcp, gh, _ = clients([("GET", r"/runs/run-x1/comments", comments)], gh_routes)
+        rows = move.evidence(hcp, gh, "remote-ci", self.versions(run="run-x1"), "o/r", "deploy.yaml",
+                             "terraform / Apply Healthchecks")
+        self.assertTrue(all(r.ok for r in rows), [r.evidence for r in rows])
+        self.assertIn("commit aaaaaaaaaaaa on main", rows[0].evidence)
+
+    def test_remote_ci_commit_not_on_main(self):
+        comments = (200, {"data": [{"attributes": {"body": f"Apply Run from GitHub Actions CI {SHA}"}}]})
+        for compare in ((200, {"status": "diverged"}), (404, {})):
+            hcp, gh, _ = clients([("GET", r"/comments", comments)], [("GET", r"/compare/", compare)] + GH_JOBS)
+            rows = move.evidence(hcp, gh, "remote-ci", self.versions(run="run-x1"), "o/r", "deploy.yaml", "j")
+            self.assertFalse(any(r.ok for r in rows))
+
+    def test_remote_ci_without_a_commit(self):
+        hcp, gh, _ = clients([("GET", r"/comments", (200, {"data": [{"attributes": {"body": "by hand"}}]}))])
+        rows = move.evidence(hcp, gh, "remote-ci", self.versions(run="run-x1"), "o/r", "deploy.yaml", "j")
+        self.assertFalse(any(r.ok for r in rows))
+
+    def test_remote_hand(self):
+        user = (200, {"data": {"id": "run-x1", "relationships": {"created-by": {"data": {"type": "users", "id": "u"}}}}})
+        team = (200, {"data": {"id": "run-x1", "relationships": {"created-by": {"data": {"type": "teams", "id": "t"}}}}})
+        hcp, _, _ = clients([("GET", r"/runs/run-x1\?include", [user, team])])
+        rows = move.evidence(hcp, None, "remote-hand", self.versions(run="run-x1"), "o/r", "", "")
+        self.assertEqual([r.ok for r in rows], [True, False])
+        hcp, _, _ = clients([])
+        self.assertFalse(any(r.ok for r in move.evidence(hcp, None, "remote-hand", self.versions(), "o/r", "", "")))
+
+    def test_table_names_no_creator_id(self):
+        vs = self.versions()
+        rows = [move.Row(vs[0], "ok", True), move.Row(vs[1], "no green apply job", False)]
+        text = move.evidence_table(vs[0], vs[1], rows, vs)
+        self.assertNotIn("user-x", text)
+        self.assertIn("| A (users) |", text)
+        self.assertIn("1 with no evidence", text)
+        self.assertIn("**none:** no green apply job", text)
+
+
+class Download(unittest.TestCase):
+    def test_download_and_hash(self):
+        hcp, _, logs = clients([
+            ("GET", r"/state-versions/sv-1$", (200, {"data": sv("sv-1", 1, "2026-12-01T00:00:00Z")})),
+            ("GET", r"archivist\.terraform\.io/v1/object/sv-1", (200, STATE)),
+        ])
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "s.tfstate"
+            sha = move.download(hcp, "sv-1", out, "ws-example1")
+            self.assertEqual(sha, hashlib.sha256(STATE).hexdigest())
+            self.assertEqual(out.read_bytes(), STATE)
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(any("archivist.terraform.io/..." in line for line in logs))
+        self.assertFalse(any("sig=" in line for line in logs))
+
+    def test_version_of_another_workspace_is_a_stop(self):
+        hcp, _, _ = clients([("GET", r"/state-versions/sv-1$", (200, {"data": sv("sv-1", 1, "2026-12-01T00:00:00Z", wid="ws-other")}))])
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(move.CheckFailed):
+            move.download(hcp, "sv-1", Path(d) / "s", "ws-example1")
+
+    def test_token_never_leaves_hcp(self):
+        doc = sv("sv-1", 1, "2026-12-01T00:00:00Z")
+        doc["attributes"]["hosted-state-download-url"] = "https://example.invalid/state"
+        fake = Fake([("GET", r"/state-versions/sv-1$", (200, {"data": doc}))])
+        hcp = move.Client("HCP", move.HCP_API, TOKEN, move.HCP_TOKEN_HOSTS, {}, transport=fake, log=lambda s: None)
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(move.MoveError):
+            move.download(hcp, "sv-1", Path(d) / "s")
+        self.assertTrue(all("example.invalid" not in url for _, url, _, _ in fake.calls))
+
+    def test_redirect_to_another_host_is_refused(self):
+        fake = Fake([
+            ("GET", r"/state-versions/sv-1$", (200, {"data": sv("sv-1", 1, "2026-12-01T00:00:00Z")})),
+            ("GET", r"archivist", (307, "https://example.invalid/x")),
+        ])
+        hcp = move.Client("HCP", move.HCP_API, TOKEN, move.HCP_TOKEN_HOSTS, {}, transport=fake, log=lambda s: None)
+        with tempfile.TemporaryDirectory() as d, self.assertRaises(move.MoveError):
+            move.download(hcp, "sv-1", Path(d) / "s")
+
+    def test_cli_sha_mismatch_deletes_the_file(self):
+        hcp, _, _ = clients([
+            ("GET", r"/organizations/o/workspaces/w$", (200, ws())),
+            ("GET", r"/state-versions/sv-1$", (200, {"data": sv("sv-1", 1, "2026-12-01T00:00:00Z")})),
+            ("GET", r"archivist", (200, STATE)),
+        ])
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "s.tfstate"
+            code, text = run_main(["download", "--org", "o", "--workspace", "w", "--version", "sv-1", "--out", str(out),
+                                   "--expect-sha256", "0" * 64], hcp)
+            self.assertEqual(code, 1)
+            self.assertFalse(out.exists())
+            gout = Path(d) / "gho"
+            code, text = run_main(["download", "--org", "o", "--workspace", "w", "--version", "sv-1", "--out", str(out),
+                                   "--expect-sha256", hashlib.sha256(STATE).hexdigest(), "--github-output", str(gout)], hcp)
+            self.assertEqual(code, 0, text)
+            self.assertIn(f"sha256={hashlib.sha256(STATE).hexdigest()}", gout.read_text())
+
+
+class Workspaces(unittest.TestCase):
+    def test_lock_each(self):
+        hcp, _, _ = clients([
+            ("GET", r"/workspaces/a$", (200, ws(locked=False, wid="ws-a"))),
+            ("GET", r"/workspaces/b$", (200, ws(locked=True, wid="ws-b"))),
+            ("POST", r"/workspaces/ws-a/actions/lock", (200, {})),
+        ])
+        move.lock(hcp, "o", ["a", "b"], "r")
+        posts = [u for m, u, _, _ in hcp.transport.calls if m == "POST"]
+        self.assertEqual(len(posts), 1)
+
+    def test_lock_conflict_rechecks(self):
+        hcp, _, _ = clients([
+            ("GET", r"/workspaces/a$", [(200, ws(locked=False)), (200, ws(locked=False))]),
+            ("POST", r"/actions/lock", (409, {})),
+        ])
+        with self.assertRaises(move.MoveError):
+            move.lock(hcp, "o", ["a"], "r")
+
+    def test_auto_apply_and_lock_checks(self):
+        hcp, _, _ = clients([("GET", r"/workspaces/a$", (200, ws(auto=True))), ("GET", r"/workspaces/b$", (200, ws(locked=False)))])
+        with self.assertRaises(move.CheckFailed):
+            move.check_auto_apply(hcp, "o", ["a"])
+        with self.assertRaises(move.CheckFailed):
+            move.check_locked(hcp, "o", "b")
+        code, _ = run_main(["check-locked", "--org", "o", "--workspace", "b"], hcp)
+        self.assertEqual(code, 1)
+
+    def test_delete(self):
+        hcp, _, _ = clients([("DELETE", r"/workspaces/", (204, b""))])
+        move.delete_workspaces(hcp, "o", ["a", "b"])
+        self.assertEqual(len(hcp.transport.calls), 2)
+
+    def test_a_failed_call_is_exit_2(self):
+        hcp, _, _ = clients([("GET", r"/workspaces/", (500, {"errors": [SECRET_BODY]}))])
+        code, text = run_main(["check-auto-apply", "--org", "o", "--workspaces", "a"], hcp)
+        self.assertEqual(code, 2)
+        self.assertNotIn(SECRET_BODY, text)
+
+
+class Runs(unittest.TestCase):
+    def routes(self, planned="planned", applied="applied", sv_run="run-r1"):
+        return [
+            ("GET", r"/organizations/o/workspaces/w$", (200, ws(locked=False))),
+            ("POST", r"/configuration-versions$", (201, {"data": {"id": "cv-1", "attributes": {
+                "upload-url": "https://archivist.terraform.io/v1/object/up?sig=x"}}})),
+            ("PUT", r"archivist.terraform.io/v1/object/up", (200, b"")),
+            ("GET", r"/configuration-versions/cv-1", [(200, {"data": {"attributes": {"status": "pending"}}}),
+                                                       (200, {"data": {"attributes": {"status": "uploaded"}}})]),
+            ("POST", r"/runs$", (201, {"data": {"id": "run-r1"}})),
+            ("GET", r"/runs/run-r1$", [(200, {"data": {"attributes": {"status": "planning"}}}),
+                                        (200, {"data": {"attributes": {"status": planned},
+                                                        "relationships": {"plan": {"data": {"id": "plan-1"}}}}}),
+                                        (200, {"data": {"attributes": {"status": applied}}})]),
+            ("GET", r"/plans/plan-1/json-output", (307, "https://archivist.terraform.io/v1/object/plan?sig=y")),
+            ("GET", r"archivist.terraform.io/v1/object/plan", (200, b'{"format_version": "1.2"}')),
+            ("POST", r"/runs/run-r1/actions/apply", (202, {})),
+            ("POST", r"/runs/run-r1/actions/discard", (202, {})),
+            ("GET", r"/current-state-version", (200, {"data": {"id": "sv-9", "relationships": {"run": {"data": {"id": sv_run}}}}})),
+        ]
+
+    def test_start_uploads_and_writes_the_plan(self):
+        hcp, _, logs = clients(self.routes())
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "tf"
+            (root / "environments/x/.terraform").mkdir(parents=True)
+            (root / "environments/x/main.tf").write_text("# example\n")
+            (root / "environments/x/.terraform/junk").write_text("x")
+            (root / "environments/x/terraform.tfstate").write_text("x")
+            pj = Path(d) / "plan.json"
+            run_id = move.run_start(hcp, "o", "w", root, pj, "m")
+            self.assertEqual(run_id, "run-r1")
+            self.assertEqual(pj.read_text(), '{"format_version": "1.2"}')
+            put = [c for c in hcp.transport.calls if c[0] == "PUT"][0]
+            self.assertNotIn("Authorization", put[2])
+            names = tarfile.open(fileobj=io.BytesIO(put[3]), mode="r:gz").getnames()
+            self.assertIn("environments/x/main.tf", names)
+            self.assertFalse(any(".terraform" in n or n.endswith(".tfstate") for n in names))
+            plan_get = [c for c in hcp.transport.calls if "object/plan" in c[1]][0]
+            self.assertIn("Authorization", plan_get[2])
+
+    def test_a_run_with_no_changes_is_discarded_by_the_cli(self):
+        hcp, _, _ = clients(self.routes(planned="planned_and_finished"))
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "tf").mkdir()
+            gout = Path(d) / "out"
+            code, _ = run_main(["run-start", "--org", "o", "--workspace", "w", "--upload-dir", str(Path(d) / "tf"),
+                                "--plan-json", str(Path(d) / "p.json"), "--github-output", str(gout)], hcp)
+            self.assertEqual(code, 1)
+            self.assertIn("run-id=run-r1", gout.read_text())
+
+    def test_apply_checks_the_state_version(self):
+        hcp, _, _ = clients(self.routes())
+        hcp.transport.routes[5] = ("GET", re.compile(r"/runs/run-r1$"), [(200, {"data": {"attributes": {"status": "applied"}}})])
+        move.run_apply(hcp, "o", "w", "run-r1")
+        hcp, _, _ = clients(self.routes(sv_run="run-other"))
+        hcp.transport.routes[5] = ("GET", re.compile(r"/runs/run-r1$"), [(200, {"data": {"attributes": {"status": "applied"}}})])
+        with self.assertRaises(move.CheckFailed):
+            move.run_apply(hcp, "o", "w", "run-r1")
+
+    def test_discard(self):
+        for status, action in (("planned", "discard"), ("planning", "cancel"), ("applied", None)):
+            hcp, _, _ = clients([("GET", r"/runs/run-r1$", (200, {"data": {"attributes": {"status": status}}})),
+                                 ("POST", r"/actions/", (202, {}))])
+            move.run_discard(hcp, "run-r1")
+            posts = [u for m, u, _, _ in hcp.transport.calls if m == "POST"]
+            self.assertEqual([p.rsplit("/", 1)[1] for p in posts], [action] if action else [])
+
+
+class VersionCheck(unittest.TestCase):
+    def test_cli(self):
+        routes = [
+            ("GET", r"/organizations/o/workspaces/w$", (200, ws())),
+            ("GET", r"/state-versions\?", (200, VERSIONS)),
+            ("GET", r"/state-versions/sv-(old1|new2)$", (200, {"data": sv("sv-x", 1, "2026-12-01T00:00:00Z")})),
+            ("GET", r"archivist", (200, STATE)),
+        ]
+        hcp, gh, logs = clients(routes, GH_JOBS)
+        with tempfile.TemporaryDirectory() as d:
+            gout, summ = Path(d) / "out", Path(d) / "sum"
+            code, text = run_main(["version-check", "--org", "o", "--workspace", "w", "--baseline-before", "2026-11-26",
+                                   "--evidence", "local-ci", "--repo", "o/r", "--job", "terraform / Apply Healthchecks",
+                                   "--out-dir", d, "--github-output", str(gout), "--summary", str(summ)], hcp, gh)
+            self.assertEqual(code, 0, text)
+            got = gout.read_text()
+            self.assertIn("baseline-id=sv-old1\nversion-id=sv-new2\n", got)
+            self.assertIn("versions-after-baseline=2", got)
+            self.assertTrue((Path(d) / "baseline.tfstate").exists() and (Path(d) / "latest.tfstate").exists())
+            self.assertIn("2 version(s) after the baseline, 0 with no evidence", summ.read_text())
+            for blob in (text, summ.read_text(), "\n".join(logs)):
+                self.assertNotIn("example-state-value", blob)
+                self.assertNotIn(TOKEN, blob)
+                self.assertNotIn(GH_TOKEN, blob)
+
+    def test_unlocked_workspace_is_a_stop_unless_step_0(self):
+        routes = [("GET", r"/workspaces/w$", (200, ws(locked=False))), ("GET", r"/state-versions\?", (200, VERSIONS))]
+        hcp, gh, _ = clients(routes, [])
+        with tempfile.TemporaryDirectory() as d:
+            args = ["version-check", "--org", "o", "--workspace", "w", "--baseline-before", "2026-11-26",
+                    "--evidence", "remote-hand", "--repo", "o/r", "--out-dir", d]
+            self.assertEqual(run_main(args, hcp, gh)[0], 1)
+
+    def test_no_evidence_downloads_nothing(self):
+        routes = [("GET", r"/workspaces/w$", (200, ws())), ("GET", r"/state-versions\?", (200, VERSIONS))]
+        hcp, gh, _ = clients(routes, [GH_JOBS[0], ("GET", r"/jobs", (200, {"jobs": []}))])
+        with tempfile.TemporaryDirectory() as d:
+            summ = Path(d) / "sum"
+            code, _ = run_main(["version-check", "--org", "o", "--workspace", "w", "--baseline-before", "2026-11-26",
+                                "--evidence", "local-ci", "--repo", "o/r", "--job", "j", "--out-dir", d,
+                                "--summary", str(summ)], hcp, gh)
+            self.assertEqual(code, 1)
+            self.assertFalse((Path(d) / "latest.tfstate").exists())
+            self.assertIn("**State move: stop.**", summ.read_text())
+
+
+class Tokens(unittest.TestCase):
+    def test_headers(self):
+        hcp, _, logs = clients([("GET", r"/workspaces/a$", (200, ws()))])
+        move.workspace(hcp, "o", "a")
+        self.assertEqual(hcp.transport.calls[0][2]["Authorization"], f"Bearer {TOKEN}")
+        self.assertFalse(any(TOKEN in line for line in logs))
+
+    def test_no_token_is_an_error(self):
+        hcp = move.Client("HCP", move.HCP_API, "", move.HCP_TOKEN_HOSTS, {}, transport=Fake([]), log=lambda s: None)
+        with self.assertRaises(move.MoveError):
+            move.workspace(hcp, "o", "a")
+
+    def test_token_from_the_environment_only(self):
+        os.environ["HCP_TOKEN"] = TOKEN
+        try:
+            self.assertEqual(move.hcp_client().token, TOKEN)
+        finally:
+            del os.environ["HCP_TOKEN"]
+
+
+FAKE_TERRAFORM = '''#!/usr/bin/env python3
+import os, shutil, sys
+key = os.environ["FAKE_KEY"]
+if sys.argv[1:3] == ["state", "pull"]:
+    if os.path.exists(key):
+        sys.stdout.write(open(key).read())
+    sys.exit(0)
+if sys.argv[1:3] == ["state", "push"]:
+    if os.environ.get("FAKE_PUSH_FAIL"):
+        sys.exit(1)
+    data = open(sys.argv[-1]).read()
+    if os.environ.get("FAKE_PUSH_CHANGE"):
+        data = data.replace("example-a", "example-b")
+    open(key, "w").write(data)
+    sys.exit(0)
+sys.exit(3)
+'''
+FAKE_COMPARE = '''import json, sys
+a, b = (json.load(open(p)) for p in sys.argv[1:3])
+a.pop("serial", None); b.pop("serial", None)
+print("State compare: names only.")
+sys.exit(0 if a == b else 1)
+'''
+
+
+class Key(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.TemporaryDirectory()
+        self.addCleanup(self.d.cleanup)
+        base = Path(self.d.name)
+        (base / "bin").mkdir()
+        (base / "bin/terraform").write_text(FAKE_TERRAFORM)
+        (base / "bin/terraform").chmod(0o755)
+        (base / "compare").write_text(FAKE_COMPARE)
+        self.key = base / "key.json"
+        self.state = base / "state.tfstate"
+        self.state.write_text(json.dumps({"version": 4, "serial": 3, "resources": [{"x": "example-a"}], "outputs": {}}))
+        self.env = dict(os.environ, PATH=f"{base / 'bin'}:{os.environ['PATH']}", FAKE_KEY=str(self.key))
+        self.old = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(self.env)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self.old)))
+        self.base = base
+
+    def push(self):
+        return run_main(["push-state", "--dir", str(self.base), "--state", str(self.state),
+                         "--compare-script", str(self.base / "compare")], None)
+
+    def test_push_into_an_empty_key(self):
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("reads back equal", out)
+        self.assertNotIn("example-a", out)
+        self.assertFalse(any(p.name.endswith(".readback") for p in self.base.iterdir()))
+
+    def test_a_key_with_a_state_is_a_stop(self):
+        self.key.write_text(json.dumps({"version": 4, "resources": [{"x": "example-c"}]}))
+        code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("not empty", out)
+        self.assertIn("example-c", self.key.read_text())
+
+    def test_an_empty_state_in_the_key_is_a_stop(self):
+        self.key.write_text(json.dumps({"version": 4, "resources": [], "outputs": {}}))
+        self.assertEqual(self.push()[0], 1)
+
+    def test_a_failed_push_and_a_bad_read_back(self):
+        os.environ["FAKE_PUSH_FAIL"] = "1"
+        self.assertEqual(self.push()[0], 2)
+        del os.environ["FAKE_PUSH_FAIL"]
+        os.environ["FAKE_PUSH_CHANGE"] = "1"
+        code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("differs", out)
+
+    def test_key_state(self):
+        gout = self.base / "gho"
+        self.assertEqual(run_main(["key-state", "--dir", str(self.base), "--github-output", str(gout)], None)[0], 0)
+        self.key.write_text(json.dumps({"version": 4, "resources": [{"x": 1}]}))
+        self.assertEqual(run_main(["key-state", "--dir", str(self.base), "--github-output", str(gout)], None)[0], 0)
+        self.assertEqual(gout.read_text(), "in-key=false\nin-key=true\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

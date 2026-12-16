@@ -1,0 +1,3 @@
+kind: Added
+body: 'actions/terraform: the modes of the state move (move-check, move-write, local-apply, remote-run, remote-confirm, remote-discard, workspace-delete) and the admin modes (admin-check, admin-apply) with the plan-hash output, the move check that passes only no-ops and moves, the HCP token only in the HCP API steps, and a last step that removes the state files, the binary plan, the plan JSON and the logs; and actions/environment-check, which fails closed unless each environment has the reviewer, and each admin environment no admin bypass and main only.'
+time: 2026-12-16T12:00:00.000000+00:00

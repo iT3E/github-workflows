@@ -1,0 +1,41 @@
+---
+name: Environment check
+description: >-
+  Checks through the GitHub API that each named environment exists and has
+  the reviewer as a required reviewer, and that each admin environment also
+  has no admin bypass and takes deployments only from main. Fails closed: a
+  missing environment or a failed read is a stop. Run it before a job names
+  one of these environments, and before any cloud login: GitHub makes an
+  unprotected environment when a job names one that does not exist.
+inputs:
+  environments:
+    description: Environment names, one per line, that need the reviewer
+    required: false
+    default: ""
+  admin-environments:
+    description: >-
+      Environment names, one per line, that need the reviewer, no admin
+      bypass, and a custom branch policy of the one branch main
+    required: false
+    default: ""
+  reviewer:
+    description: The login that must be a required reviewer, e.g. github.repository_owner
+    required: true
+  github-token:
+    description: Token that reads the environments (actions read)
+    required: false
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - name: Check the environments
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+        REVIEWER: ${{ inputs.reviewer }}
+        ENVIRONMENTS: ${{ inputs.environments }}
+        ADMIN_ENVIRONMENTS: ${{ inputs.admin-environments }}
+      run: |
+        python3 -I "$GITHUB_ACTION_PATH/environments.py" --repo "$REPO" --reviewer "$REVIEWER" \
+          --environments "$ENVIRONMENTS" --admin-environments "$ADMIN_ENVIRONMENTS" --summary "$GITHUB_STEP_SUMMARY"
