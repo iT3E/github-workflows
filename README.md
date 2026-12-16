@@ -665,7 +665,7 @@ a fake HTTP transport and a fake `terraform`.
 | `move-check` | checks the workspace is locked, picks the baseline (the last version before `baseline-before`) and the latest version, matches the evidence of each version after the baseline, compares the 2 with `compare-script`, plans with refresh against the latest version on a local backend, and runs the move check and the gate. Outputs `version-id` and `sha256`. Writes no key | `hcp-*`, `baseline-before`, `evidence` (and `evidence-job` unless `remote-hand`) |
 | `move-write` | downloads `version-id` again, stops unless its SHA-256 is `expected-sha256`, checks the key is empty, pushes the state, reads it back and compares it, plans from the key, runs the move check and the gate, and applies the moves | `hcp-*`, `version-id`, `expected-sha256` |
 | `local-apply` | for a root that makes its own backend (bootstrap/state): applies on a new local state in runner temp, then copies it into the root's backend, reads it back and compares it. If a state is already in the key (a rerun after the copy), it applies nothing; output `in-key` | `gate-command` |
-| `remote-run` | checks auto-apply is off in `hcp-workspace` and `hcp-workspaces`, locks `hcp-workspaces`, runs the version check of `hcp-workspace` (unlocked), starts one run there from `upload-directory`, and runs the gate on its plan JSON. Output `run-id`; a fault discards the run | `hcp-*`, `baseline-before`, `evidence`, `upload-directory`, `gate-command` |
+| `remote-run` | checks auto-apply is off in `hcp-workspace` and `hcp-workspaces` (and with `min-terraform-version` the Terraform version of `hcp-workspace`), locks `hcp-workspaces`, runs the version check of `hcp-workspace` (unlocked), starts one run there from `upload-directory`, and runs the gate on its plan JSON. Output `run-id`; a fault discards the run | `hcp-*`, `baseline-before`, `evidence`, `upload-directory`, `gate-command` |
 | `remote-confirm` | applies `run-id`, checks the new state version comes from it, then locks `hcp-workspaces` | `hcp-*`, `run-id` |
 | `remote-discard` | discards (or cancels) `run-id` | `hcp-token`, `run-id` |
 | `workspace-delete` | deletes each of `hcp-workspaces` | `hcp-token`, `hcp-organization` |
@@ -682,6 +682,7 @@ binary plan, the plan JSON and the logs from runner temp.
 | `hcp-token` | empty | HCP Terraform API token, in the HCP API steps only |
 | `hcp-organization`, `hcp-workspace` | empty | the organization, and the workspace of the root |
 | `hcp-workspaces` | empty | other workspaces, one per line: locked by `remote-run` and `remote-confirm`, deleted by `workspace-delete` |
+| `min-terraform-version` | empty | `remote-run`: the workspace must name an exact Terraform version at least this high; a constraint or none fails |
 | `baseline-before` | empty | ISO 8601 time; no kept version before it is a stop |
 | `evidence` | empty | `local-ci` (no HCP run, and a green apply job on main at its time), `remote-ci` (an HCP run whose apply comment names a commit on main, and that job), `remote-hand` (an HCP run by a user) |
 | `evidence-workflow`, `evidence-job` | `deploy.yaml`, empty | the workflow and the job name of the root's apply on main |

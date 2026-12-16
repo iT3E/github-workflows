@@ -9,7 +9,7 @@ from an argument. HCP_TOKEN goes only to app.terraform.io and
 archivist.terraform.io; a download or a redirect to any other host fails.
 
     move.py lock --org O --workspaces a,b        lock each workspace
-    move.py check-auto-apply --org O --workspaces a,b
+    move.py check-auto-apply --org O --workspaces a,b [--min-terraform-version 1.5.0 --version-workspace a]
     move.py check-locked --org O --workspace W
     move.py version-check --org O --workspace W --baseline-before DATE \
         --evidence local-ci|remote-ci|remote-hand --repo OWNER/REPO \
@@ -206,12 +206,14 @@ class Workspace:
     name: str
     locked: bool
     auto_apply: bool
+    terraform_version: str = ""
 
 
 def workspace(hcp: Client, org: str, name: str) -> Workspace:
     d = hcp.get(f"/organizations/{urllib.parse.quote(org)}/workspaces/{urllib.parse.quote(name)}")["data"]
     a = d.get("attributes") or {}
-    ws = Workspace(d["id"], name, bool(a.get("locked")), bool(a.get("auto-apply")))
+    ws = Workspace(d["id"], name, bool(a.get("locked")), bool(a.get("auto-apply")),
+                   str(a.get("terraform-version") or ""))
     hcp.log(f"workspace {name}: {ws.id}, locked={str(ws.locked).lower()}, auto-apply={str(ws.auto_apply).lower()}")
     return ws
 
@@ -233,8 +235,35 @@ def check_locked(hcp: Client, org: str, name: str) -> Workspace:
     return ws
 
 
-def check_auto_apply(hcp: Client, org: str, names: list[str]) -> None:
-    on = [n for n in names if workspace(hcp, org, n).auto_apply]
+def version_tuple(text: str) -> tuple[int, int, int] | None:
+    """An exact version X.Y.Z (or X.Y), else None: a constraint, "latest" or a
+    pre-release is not an exact version."""
+    m = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?", text.strip())
+    return (int(m[1]), int(m[2]), int(m[3] or 0)) if m else None
+
+
+def check_auto_apply(hcp: Client, org: str, names: list[str], min_version: str = "",
+                     version_workspace: str = "") -> None:
+    """Auto-apply must be off in each workspace. With min_version, the
+    Terraform version of version_workspace must also be an exact version at
+    least that high: fails closed on a constraint or a missing version."""
+    want = version_tuple(min_version) if min_version else None
+    if min_version and want is None:
+        raise MoveError("--min-terraform-version is not a version")
+    if min_version and version_workspace not in names:
+        raise MoveError("--version-workspace is not one of --workspaces")
+    on = []
+    for n in names:
+        ws = workspace(hcp, org, n)
+        if ws.auto_apply:
+            on.append(n)
+        if want is not None and n == version_workspace:
+            got = version_tuple(ws.terraform_version)
+            if got is None:
+                raise CheckFailed(f"workspace {n}: the Terraform version is not an exact version")
+            if got < want:
+                raise CheckFailed(f"workspace {n}: Terraform {ws.terraform_version} is older than {min_version}")
+            hcp.log(f"workspace {n}: Terraform {ws.terraform_version}, at least {min_version}")
     if on:
         raise CheckFailed(f"auto-apply is on in {', '.join(on)}")
 
@@ -586,6 +615,9 @@ def main(argv: list[str] | None = None, hcp: Client | None = None, gh: Client | 
         p = sub.add_parser(cmd)
         p.add_argument("--org", required=True)
         p.add_argument("--workspaces", required=True)
+        if cmd == "check-auto-apply":
+            p.add_argument("--min-terraform-version", default="")
+            p.add_argument("--version-workspace", default="")
     p = sub.add_parser("check-locked")
     p.add_argument("--org", required=True)
     p.add_argument("--workspace", required=True)
@@ -642,7 +674,8 @@ def main(argv: list[str] | None = None, hcp: Client | None = None, gh: Client | 
         if args.cmd == "lock":
             lock(hcp, args.org, names(args.workspaces), "state move of effort 0018")
         elif args.cmd == "check-auto-apply":
-            check_auto_apply(hcp, args.org, names(args.workspaces))
+            check_auto_apply(hcp, args.org, names(args.workspaces), args.min_terraform_version,
+                             args.version_workspace)
         elif args.cmd == "delete-workspaces":
             delete_workspaces(hcp, args.org, names(args.workspaces))
         elif args.cmd == "check-locked":

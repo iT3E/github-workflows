@@ -34,8 +34,11 @@ SECRET_BODY = "example-body-value"
 SHA = "a" * 40
 
 
-def ws(locked=True, auto=False, wid="ws-example1"):
-    return {"data": {"id": wid, "attributes": {"locked": locked, "auto-apply": auto}}}
+def ws(locked=True, auto=False, wid="ws-example1", version=None):
+    attrs = {"locked": locked, "auto-apply": auto}
+    if version is not None:
+        attrs["terraform-version"] = version
+    return {"data": {"id": wid, "attributes": attrs}}
 
 
 def sv(vid, serial, created, run=None, creator="user-example1", ctype="users", wid="ws-example1"):
@@ -279,6 +282,29 @@ class Workspaces(unittest.TestCase):
             move.check_locked(hcp, "o", "b")
         code, _ = run_main(["check-locked", "--org", "o", "--workspace", "b"], hcp)
         self.assertEqual(code, 1)
+
+    def test_min_terraform_version(self):
+        for version, ok in (("1.5.0", True), ("1.11.4", True), ("1.4.7", False), ("~> 1.5", False),
+                            ("latest", False), ("", False)):
+            with self.subTest(version=version):
+                hcp, _, _ = clients([("GET", r"/workspaces/a$", (200, ws(version=version))),
+                                     ("GET", r"/workspaces/b$", (200, ws()))])
+                if ok:
+                    move.check_auto_apply(hcp, "o", ["a", "b"], "1.5.0", "a")
+                else:
+                    with self.assertRaises(move.CheckFailed):
+                        move.check_auto_apply(hcp, "o", ["a", "b"], "1.5.0", "a")
+
+    def test_min_terraform_version_cli(self):
+        hcp, _, _ = clients([("GET", r"/workspaces/a$", (200, ws(version="1.4.0")))])
+        code, text = run_main(["check-auto-apply", "--org", "o", "--workspaces", "a",
+                               "--min-terraform-version", "1.5.0", "--version-workspace", "a"], hcp)
+        self.assertEqual(code, 1)
+        self.assertIn("older than 1.5.0", text)
+        hcp, _, _ = clients([("GET", r"/workspaces/a$", (200, ws(version="1.6.0")))])
+        code, _ = run_main(["check-auto-apply", "--org", "o", "--workspaces", "a",
+                            "--min-terraform-version", "1.5.0", "--version-workspace", "b"], hcp)
+        self.assertEqual(code, 2)
 
     def test_delete(self):
         hcp, _, _ = clients([("DELETE", r"/workspaces/", (204, b""))])

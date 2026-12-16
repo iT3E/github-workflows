@@ -79,6 +79,13 @@ inputs:
       the apply; workspace-delete deletes each.
     required: false
     default: ""
+  min-terraform-version:
+    description: >-
+      remote-run: the lowest Terraform version that hcp-workspace may run.
+      The workspace must name an exact version at least this high; a
+      constraint or no version fails. Empty: no check.
+    required: false
+    default: ""
   baseline-before:
     description: >-
       move-check and remote-run: the baseline is the last state version made
@@ -195,6 +202,7 @@ runs:
         VERSION_ID: ${{ inputs.version-id }}
         EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
         EXPECTED_PLAN_HASH: ${{ inputs.expected-plan-hash }}
+        MIN_TF: ${{ inputs.min-terraform-version }}
         RUN_ID: ${{ inputs.run-id }}
         UPLOAD_DIR: ${{ inputs.upload-directory }}
       run: |
@@ -227,6 +235,10 @@ runs:
         esac
         [ -z "$EXPECTED_SHA256" ] || [[ "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "expected-sha256 is not a SHA-256"
         [ -z "$EXPECTED_PLAN_HASH" ] || [[ "$EXPECTED_PLAN_HASH" =~ ^[0-9a-f]{64}$ ]] || fail "expected-plan-hash is not a SHA-256"
+        if [ -n "$MIN_TF" ]; then
+          [ "$MODE" = remote-run ] || fail "min-terraform-version is for remote-run only"
+          [[ "$MIN_TF" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail "min-terraform-version is not a version"
+        fi
         case "$EVIDENCE" in ""|local-ci|remote-ci|remote-hand) ;; *) fail "evidence is local-ci, remote-ci or remote-hand" ;; esac
         for p in "$COMPARE" "$UPLOAD_DIR"; do
           case "$p" in /*|*..*) fail "compare-script and upload-directory are paths inside the checkout" ;; esac
@@ -258,8 +270,11 @@ runs:
         ORG: ${{ inputs.hcp-organization }}
         WS: ${{ inputs.hcp-workspace }}
         WORKSPACES: ${{ inputs.hcp-workspaces }}
+        MIN_TF: ${{ inputs.min-terraform-version }}
       run: |
-        python3 -I "$GITHUB_ACTION_PATH/move.py" check-auto-apply --org "$ORG" --workspaces "$WS"$'\n'"$WORKSPACES"
+        args=()
+        [ -z "$MIN_TF" ] || args+=(--min-terraform-version "$MIN_TF" --version-workspace "$WS")
+        python3 -I "$GITHUB_ACTION_PATH/move.py" check-auto-apply --org "$ORG" --workspaces "$WS"$'\n'"$WORKSPACES" "${args[@]}"
         if [ -n "$WORKSPACES" ]; then
           python3 -I "$GITHUB_ACTION_PATH/move.py" lock --org "$ORG" --workspaces "$WORKSPACES"
         fi
