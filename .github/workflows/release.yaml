@@ -62,6 +62,14 @@ name: "Release"
 # run at the same time finds the tag or the release already made and
 # counts it as done (it could dispatch a second build, which concurrency
 # prevents). The API calls use curl, not the gh CLI.
+#
+# environment names the environment of the release job. A caller whose
+# RELEASE_APP_PRIVATE_KEY is a secret of an environment that deploys from
+# the default branch only sets it, so a workflow of another branch can not
+# read the key. A caller's job with uses: can not name an environment, and
+# an environment secret reaches a reusable workflow only through a job of
+# it that names the environment. Empty: no environment, and the job uses
+# the secret the caller passes.
 on:
   workflow_call:
     inputs:
@@ -122,6 +130,10 @@ on:
         description: "Client ID of a GitHub App that pushes the release (for a main behind a ruleset GITHUB_TOKEN can't bypass); needs secret RELEASE_APP_PRIVATE_KEY. Empty: GITHUB_TOKEN pushes."
         type: string
         default: ""
+      environment:
+        description: "Environment of the release job that holds RELEASE_APP_PRIVATE_KEY, deployable from the default branch only. Empty: none (the secret the caller passes)."
+        type: string
+        default: ""
       runs-on:
         description: "Runner label for every job."
         type: string
@@ -144,6 +156,7 @@ permissions: {}
 jobs:
   release:
     name: release
+    environment: ${{ inputs.environment }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
