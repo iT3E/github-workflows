@@ -86,12 +86,12 @@ Every workflow also takes two inputs that its tables don't repeat:
 | `timeout-minutes` | number | per workflow, below | timeout for each job |
 
 `actionlint`, `changelog`, `labeler`, `privacy`, `privacy-pr`, `privacy-text`,
-`release`, `secret-scan` and `sync-labels` need no Docker and no gh CLI:
+`release`, `required-checks`, `secret-scan` and `sync-labels` need no Docker and no gh CLI:
 they run on a self-hosted runner image such as `ghcr.io/actions/actions-runner`
 (bash, git, curl, tar, perl and python3).
 
 The `timeout-minutes` defaults are 5 for `changelog`, `labeler`,
-`privacy`, `privacy-pr`, `privacy-text` and `sync-labels`; 10 for `actionlint`,
+`privacy`, `privacy-pr`, `privacy-text`, `required-checks` and `sync-labels`; 10 for `actionlint`,
 `secret-scan` and `zizmor`; 15 for `release`; 30 for `go`, `python` and `node`; and
 60 for `image`.
 
@@ -259,6 +259,18 @@ besides `runs-on` and `timeout-minutes`. It posts the commit status
 failure. A ruleset can require that context (source: GitHub Actions); it
 is the PR check with the list, since a `pull_request` run gets none.
 
+Input `checks-app` (`shadow` or `enforce`; empty: none) adds a job
+`checks-app` that posts the same verdict as a check run of a dedicated
+GitHub App, from the environment `checks-app-environment` (default
+`required-checks`), which holds the App's key `CHECKS_APP_PRIVATE_KEY`
+and its client ID in the variable `CHECKS_APP_CLIENT_ID` and deploys from
+the default branch only. `enforce` posts **`privacy / pr`** (success or
+failure); `shadow` posts `privacy / pr (shadow)`, neutral, with the
+verdict in its title, which no ruleset requires. A ruleset that requires
+`privacy / pr` from the App, not from GitHub Actions, can't be met by a
+workflow of another branch, since any workflow of the repository can post
+a status of GitHub Actions.
+
 GitHub restricts `pull_request_target` on public repositories by default,
 and a `pull_request` run must not see the list: the branch decides what it
 runs. So a caller keeps `PRIVACY_TERMS` in an environment that only the
@@ -333,6 +345,43 @@ jobs:
 
 The `workflows:` name must be the `name:` of the `Privacy` workflow. A
 branch that renames it, or makes its run fail, gets no success status.
+
+### `required-checks.yaml`: one check of a GitHub App from the required jobs
+
+Job `gate`. Caller grants `actions: read`, `contents: read` and
+`pull-requests: read`, and runs on `workflow_run` (types `completed`) of
+each workflow that the lines of `checks` name, so the job runs the default
+branch's file. No secret from the caller: the job takes
+`CHECKS_APP_PRIVATE_KEY` and the variable `CHECKS_APP_CLIENT_ID` from the
+environment `environment` (default `required-checks`), which deploys from
+the default branch only. Default `timeout-minutes` 5.
+
+For the head of the run, it finds the open pull request of a branch of the
+repository into the default branch (a fork's pull request gets no job). For
+each line `name | workflow file | events` of `checks`, it takes the newest
+run of that workflow file, of one of the events, on the head SHA and the
+head branch, and the job of that name in its latest attempt: success,
+skipped or neutral passes, any other conclusion fails, and no run or a job
+not done yet is pending. A pull request that changes one of those workflow
+files (by its name or its previous name) fails, unless the job of the line
+`owner-label` names passed. Then it posts one check run through the App,
+whose job token is the App's installation token for this repository with
+`checks: write`:
+
+- `mode: shadow` (default): **`<check-name> (shadow)`**, neutral, once
+  every job is done, with the verdict in its title. No ruleset requires that
+  name, and neutral blocks nothing.
+- `mode: enforce`: **`<check-name>`**, in_progress while a job is not done,
+  then success or failure. A ruleset requires it with the App's ID as the
+  source.
+
+| Input | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `checks` | string | required | one line per required check: its name, workflow file and events, separated by a pipe (`pull_request`, `pull_request_target`, `push`) |
+| `check-name` | string | `Required checks` | name of the App's check run |
+| `mode` | string | `shadow` | `shadow` or `enforce`, as above |
+| `owner-label` | string | empty | the line whose job must pass for a pull request that changes a workflow file of `checks`; empty: such a pull request fails |
+| `environment` | string | `required-checks` | the environment of the job, with the App's key and client ID |
 
 ### `privacy-text.yaml`: the denylist on comments, reviews and issues
 
