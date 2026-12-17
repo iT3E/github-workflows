@@ -65,5 +65,8 @@ jobs:
       # it, pushes the release commit and tag. With RELEASE_APP_CLIENT_ID
       # empty, GITHUB_TOKEN pushes.
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      # The environment release holds RELEASE_APP_PRIVATE_KEY and deploys
+      # from main only (the GitHub Terraform root of tnwks-ops).
+      environment: release
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
