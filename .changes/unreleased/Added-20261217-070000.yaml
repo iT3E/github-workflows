@@ -1,0 +1,3 @@
+kind: Added
+body: 'required-checks.yaml: one check run of a dedicated GitHub App on the head of a pull request, from the jobs of the required checks of the caller, with the App''s key from an environment of the default branch only; mode shadow posts "<check-name> (shadow)", neutral. privacy-pr.yaml: input checks-app posts privacy / pr (or privacy / pr (shadow)) as a check run of that App too.'
+time: 2026-12-17T07:00:00.000000000Z

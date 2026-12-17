@@ -1,0 +1,267 @@
+---
+name: "Required checks"
+
+# Reusable (workflow_call): one check run of a dedicated GitHub App on the
+# head of a pull request, from the jobs that the required checks of the
+# caller name (tnwks-ops issue 3116, fix 3). The caller runs on workflow_run
+# of the workflows of those jobs, so this is the default branch's file, and
+# the job takes the App's key from an environment that only the default
+# branch deploys to. A workflow pushed to another branch can post a check run
+# of GitHub Actions with any name, but no check run of this App: a ruleset
+# that requires the App's check (its integration_id) can't be met by it.
+#
+# A job counts only when it is a job of the newest run of its workflow file,
+# of one of its events, on the head SHA and the head branch of the pull
+# request (the tie of the tnwks-ops write guard). A pull request that
+# changes one of those workflow files fails, unless the job of owner-label
+# passed. The triggering run gives only the head SHA: nothing else it says
+# about itself is read.
+#
+# mode shadow posts "<check-name> (shadow)", neutral, once every job is
+# done, with the verdict in its title: a name no ruleset requires, and a
+# conclusion that blocks nothing. mode enforce posts "<check-name>":
+# in_progress while a job is not done, then success or failure.
+#
+# A fork's pull request gets no job. The API calls use python3's urllib.
+on:
+  workflow_call:
+    inputs:
+      checks:
+        description: "The required checks, one a line: name | workflow file | events (pull_request, pull_request_target, push; space-separated)."
+        type: string
+        required: true
+      check-name:
+        description: "Name of the App's check run."
+        type: string
+        default: "Required checks"
+      mode:
+        description: "shadow: post '<check-name> (shadow)', neutral, the verdict in its title. enforce: post <check-name> with the verdict."
+        type: string
+        default: "shadow"
+      owner-label:
+        description: "Name of the line whose job must pass for a pull request that changes a workflow file of checks. Empty: such a pull request fails."
+        type: string
+        default: ""
+      environment:
+        description: "Environment that holds CHECKS_APP_PRIVATE_KEY and the variable CHECKS_APP_CLIENT_ID, deployable from the default branch only."
+        type: string
+        default: "required-checks"
+      runs-on:
+        description: "Runner label for every job."
+        type: string
+        default: "ubuntu-latest"
+      timeout-minutes:
+        description: "Timeout for each job, in minutes."
+        type: number
+        default: 5
+    secrets:
+      CHECKS_APP_PRIVATE_KEY:
+        description: "The App's private key. The caller passes none: the environment's secret."
+        required: false
+
+permissions: {}
+
+jobs:
+  gate:
+    name: gate
+    # A run on the head of a pull request of a branch of this repository
+    # only: never for a fork, never for the default branch.
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch != github.event.repository.default_branch
+    environment:
+      name: ${{ inputs.environment }}
+      deployment: false
+    # One at a time per head; each reads the runs as they are then, so the
+    # last one posts the last word.
+    concurrency:
+      group: required-checks-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      actions: read # the runs of the head and their jobs
+      contents: read # the repository and the pull requests of the head
+      pull-requests: read # the pull request and its files
+    steps:
+      - name: Verdict
+        id: verdict
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CHECKS: ${{ inputs.checks }}
+          CHECK_NAME: ${{ inputs.check-name }}
+          MODE: ${{ inputs.mode }}
+          OWNER_LABEL: ${{ inputs.owner-label }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PAYLOAD: ${{ runner.temp }}/required-checks.json
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, sys, urllib.request
+
+          API, REPO, HEAD = os.environ["GITHUB_API_URL"], os.environ["REPO"], os.environ["HEAD_SHA"]
+          GREEN = {"success", "skipped", "neutral"}
+          EVENTS = {"pull_request", "pull_request_target", "push"}
+
+
+          def get(path):
+              request = urllib.request.Request(API + path, headers={
+                  "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                  "Accept": "application/vnd.github+json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              with urllib.request.urlopen(request, timeout=30) as answer:
+                  return json.load(answer)
+
+
+          def pages(path, key=None):
+              items, page = [], 1
+              sep = "&" if "?" in path else "?"
+              while True:
+                  answer = get(f"{path}{sep}per_page=100&page={page}")
+                  batch = answer.get(key) if key else answer
+                  if not isinstance(batch, list):
+                      sys.exit(f"::error::unexpected answer of {path}")
+                  items += batch
+                  if len(batch) < 100:
+                      return items
+                  page += 1
+
+
+          def output(**values):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  for key, value in values.items():
+                      f.write(f"{key}={value}\n")
+
+
+          if not re.fullmatch(r"[0-9a-f]{40}", HEAD):
+              sys.exit("::error::the head of the run is not a commit SHA")
+          mode = os.environ["MODE"]
+          if mode not in ("shadow", "enforce"):
+              sys.exit("::error::mode is shadow or enforce")
+          lines = []
+          for raw in os.environ["CHECKS"].splitlines():
+              if not raw.strip():
+                  continue
+              cells = [cell.strip() for cell in raw.split("|")]
+              events = set(cells[2].split()) if len(cells) == 3 else set()
+              if len(cells) != 3 or not cells[0] or not cells[1].startswith(".github/workflows/") \
+                      or not events or not events <= EVENTS:
+                  sys.exit(f"::error::a line of checks is not name | workflow file | events: {raw.strip()}")
+              lines.append((cells[0], cells[1], events))
+          names = [line[0] for line in lines]
+          if not lines or len(set(names)) != len(names):
+              sys.exit("::error::checks is empty or names a check twice")
+          owner_label = os.environ["OWNER_LABEL"]
+          if owner_label and owner_label not in names:
+              sys.exit("::error::owner-label is no name of checks")
+
+          default = get(f"/repos/{REPO}").get("default_branch")
+          pulls = [p for p in get(f"/repos/{REPO}/commits/{HEAD}/pulls")
+                   if p.get("state") == "open" and (p.get("head") or {}).get("sha") == HEAD
+                   and ((p.get("head") or {}).get("repo") or {}).get("full_name") == REPO
+                   and (p.get("base") or {}).get("ref") == default]
+          if not pulls:
+              print("No open pull request of a branch of this repository into the default branch has this head: nothing to post.")
+              output(post="false", verdict="none")
+              sys.exit(0)
+          pull = get(f"/repos/{REPO}/pulls/{pulls[0]['number']}")
+          head_ref = pull["head"]["ref"]
+
+          runs = pages(f"/repos/{REPO}/actions/runs?head_sha={HEAD}", "workflow_runs")
+          verdicts = {}
+          for name, path, events in lines:
+              tied = [r for r in runs if r.get("head_sha") == HEAD and r.get("path") == path
+                      and r.get("event") in events and r.get("head_branch") == head_ref
+                      and (r.get("head_repository") or {}).get("full_name") == REPO]
+              if not tied:
+                  verdicts[name] = ("pending", "no run of its workflow on this head yet", "")
+                  continue
+              run = max(tied, key=lambda r: r["id"])
+              jobs = [j for j in pages(f"/repos/{REPO}/actions/runs/{run['id']}/jobs?filter=latest", "jobs")
+                      if j.get("name") == name]
+              if not jobs:
+                  done = run.get("status") == "completed"
+                  verdicts[name] = ("failure" if done else "pending", f"no job of this name in run {run['id']}", run.get("html_url") or "")
+                  continue
+              job = max(jobs, key=lambda j: j["id"])
+              if job.get("status") != "completed":
+                  verdicts[name] = ("pending", f"job {job.get('status')}", job.get("html_url") or "")
+              elif job.get("conclusion") in GREEN:
+                  verdicts[name] = ("success", job["conclusion"], job.get("html_url") or "")
+              else:
+                  verdicts[name] = ("failure", str(job.get("conclusion")), job.get("html_url") or "")
+
+          # A pull request that changes a workflow file of checks makes its
+          # own jobs: they count only with the job of owner-label.
+          files = pages(f"/repos/{REPO}/pulls/{pull['number']}/files")
+          if len(files) < pull.get("changed_files", 0):
+              sys.exit("::error::the files of the pull request could not all be read")
+          checked = {path for _, path, _ in lines}
+          changed = sorted(({f.get("filename") for f in files} & checked) | ({f.get("previous_filename") for f in files} & checked))
+          if changed:
+              what = "changes " + ", ".join(changed)
+              if owner_label:
+                  verdicts["(workflow change)"] = (verdicts[owner_label][0], f"{what}: needs {owner_label}", "")
+              else:
+                  verdicts["(workflow change)"] = ("failure", f"{what}: the owner merges it past the ruleset", "")
+
+          states = [v[0] for v in verdicts.values()]
+          verdict = "failure" if "failure" in states else "pending" if "pending" in states else "success"
+          table = ["| Check | Verdict | Detail |", "| --- | --- | --- |"]
+          for name, (state, detail, url) in verdicts.items():
+              table.append(f"| {name} | {state} | " + (f"[{detail}]({url})" if url else detail) + " |")
+          summary = f"Pull request {pull['number']}, head {HEAD}, mode {mode}: {verdict}.\n\n" + "\n".join(table) + "\n"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary)
+          print(summary)
+
+          check = os.environ["CHECK_NAME"]
+          body = {"head_sha": HEAD, "details_url": os.environ["RUN_URL"]}
+          if mode == "shadow":
+              if verdict == "pending":
+                  print("A job is not done: no shadow check yet.")
+                  output(post="false", verdict=verdict)
+                  sys.exit(0)
+              body.update(name=f"{check} (shadow)", status="completed", conclusion="neutral",
+                          output={"title": f"Would be: {verdict}", "summary": summary})
+          elif verdict == "pending":
+              waiting = ", ".join(n for n, v in verdicts.items() if v[0] == "pending")
+              body.update(name=check, status="in_progress", output={"title": f"Waiting for: {waiting}"[:250], "summary": summary})
+          else:
+              body.update(name=check, status="completed", conclusion=verdict,
+                          output={"title": "Every required check passed" if verdict == "success" else "A required check did not pass", "summary": summary})
+          with open(os.environ["PAYLOAD"], "w") as f:
+              json.dump(body, f)
+          output(post="true", verdict=verdict)
+          PY
+
+      - name: App token
+        id: app-token
+        if: steps.verdict.outputs.post == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CHECKS_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CHECKS_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+
+      - name: Post
+        if: steps.verdict.outputs.post == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PAYLOAD: ${{ runner.temp }}/required-checks.json
+        run: |
+          python3 -I - <<'PY'
+          import json, os, urllib.request
+
+          with open(os.environ["PAYLOAD"], "rb") as f:
+              body = f.read()
+          request = urllib.request.Request(
+              f"{os.environ['GITHUB_API_URL']}/repos/{os.environ['REPO']}/check-runs", data=body, method="POST",
+              headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json",
+                       "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
+          with urllib.request.urlopen(request, timeout=30) as answer:
+              made = json.load(answer)
+          print(f"{made.get('name')}: {made.get('status')} {made.get('conclusion')} (app {(made.get('app') or {}).get('id')})")
+          PY
