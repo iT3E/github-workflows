@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.16.0 - 2026-12-17
+
+### Added
+
+* required-checks.yaml: one check run of a dedicated GitHub App on the head of a pull request, from the jobs of the required checks of the caller, with the App's key from an environment of the default branch only; mode shadow posts "<check-name> (shadow)", neutral. privacy-pr.yaml: input checks-app posts privacy / pr (or privacy / pr (shadow)) as a check run of that App too.
+
 ## v1.15.0 - 2026-12-16
 
 ### Added
