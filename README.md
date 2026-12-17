@@ -517,6 +517,10 @@ and pass `RELEASE_APP_PRIVATE_KEY`: a GitHub App the ruleset lets bypass
 it pushes the commit and tag and publishes the release, with a token
 scoped to `contents: write` on the calling repo. The commit is authored
 by `<app-slug>[bot]`. The API calls use curl, not the gh CLI.
+Keep that key in an environment that deploys from the default branch
+only, and set `environment` to it: a repository secret reaches a
+workflow pushed to any branch, and a caller's job with `uses:` can not
+name an environment, so only the release job of this workflow can.
 
 **Automatic releases for bot PRs.** Renovate and Dependabot PRs carry no
 fragment (`changelog.yaml` waives it), so on their own they would never
@@ -550,6 +554,7 @@ app repo whose image is built from the rest.
 | `auto-fragment-kind` | string | `Fixed` | kind of that fragment |
 | `ship-paths` | string | every path but docs and repo tooling | git pathspecs, one per line (`:(exclude)` allowed), for what a release ships |
 | `app-client-id` | string | empty | client ID of a GitHub App that pushes the release, for a `main` behind a ruleset; needs `RELEASE_APP_PRIVATE_KEY`; empty: `GITHUB_TOKEN` pushes |
+| `environment` | string | empty | the environment of the release job that holds `RELEASE_APP_PRIVATE_KEY`, deployable from the default branch only; empty: no environment (the secret the caller passes) |
 
 ## Actions
 
