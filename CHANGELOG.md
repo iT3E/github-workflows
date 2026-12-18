@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.16.1 - 2026-12-18
+
+### Fixed
+
+* Dependency updates: chore(deps): update ruff to 0.17.8 (#67)
+
 ## v1.16.0 - 2026-12-17
 
 ### Added
