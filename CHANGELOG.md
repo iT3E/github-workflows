@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.17.0 - 2026-12-18
+
+### Added
+
+* release.yaml: input environment, the environment of the release job. A caller whose RELEASE_APP_PRIVATE_KEY is a secret of an environment that deploys from main only sets it, so a workflow of another branch can not read the key. self-release.yaml uses the environment release.
+
 ## v1.16.1 - 2026-12-18
 
 ### Fixed
