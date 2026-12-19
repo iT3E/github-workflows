@@ -556,9 +556,11 @@ def pull(directory: Path) -> bytes:
 
 
 def held(state: bytes) -> bool:
-    """True if a pulled state holds a resource or an output. An empty pull is
-    an empty key. A state with neither is a stop: nothing should have written
-    it, and a push over it would mix 2 lineages."""
+    """True if a pulled state holds a resource or an output. An empty pull, or
+    the empty state that terraform state pull prints for a key with no object
+    (no lineage, serial 0), is an empty key. A written state with neither is a
+    stop: nothing should have written it, and a push over it would mix 2
+    lineages."""
     if not state.strip():
         return False
     try:
@@ -569,6 +571,12 @@ def held(state: bytes) -> bool:
         raise MoveError("the key holds no readable state")
     if doc.get("resources") or doc.get("outputs"):
         return True
+    # No object in the key: terraform state pull still prints a state, the
+    # empty one of statefile.New, with no lineage and serial 0. Terraform
+    # mints a lineage on each write, so a state with no lineage was never
+    # written.
+    if not doc.get("lineage") and not doc.get("serial"):
+        return False
     raise CheckFailed("the key holds a state with no resource and no output")
 
 
