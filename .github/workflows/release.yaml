@@ -66,9 +66,13 @@ name: "Release"
 # environment names the environment of the release job. A caller whose
 # RELEASE_APP_PRIVATE_KEY is a secret of an environment that deploys from
 # the default branch only sets it, so a workflow of another branch can not
-# read the key. A caller's job with uses: can not name an environment, and
-# an environment secret reaches a reusable workflow only through a job of
-# it that names the environment. Empty: no environment, and the job uses
+# read the key. A caller's job with uses: can not name an environment, so
+# the release job here names it. The caller must still pass the secret by
+# name, as RELEASE_APP_PRIVATE_KEY set to secrets.RELEASE_APP_PRIVATE_KEY:
+# GitHub then gives the release job the environment's value, which takes
+# precedence over a repository secret of the same name. A secret the
+# caller does not pass is empty here, and GitHub shows no error, so the
+# first step of the job checks it. Empty: no environment, and the job uses
 # the secret the caller passes.
 on:
   workflow_call:
@@ -144,7 +148,10 @@ on:
         default: 15
     secrets:
       RELEASE_APP_PRIVATE_KEY:
-        description: "Private key of the app-client-id GitHub App. Only with app-client-id."
+        description: "Private key of the app-client-id GitHub App. Only with app-client-id. Pass it by name also when it is a secret of the environment: not passed, it is empty."
+        # Not required: a caller without app-client-id passes no key. The
+        # first step of the job fails when app-client-id is set and the key
+        # is empty.
         required: false
     outputs:
       version:
@@ -167,6 +174,19 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      # An environment secret the caller does not pass is empty, with no
+      # error from GitHub, and create-github-app-token then fails on an empty
+      # private-key without naming the cause.
+      - name: Check the release key
+        if: inputs.app-client-id != ''
+        env:
+          RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$RELEASE_APP_PRIVATE_KEY" ]; then
+            echo "::error title=RELEASE_APP_PRIVATE_KEY is empty::app-client-id is set, but the secret RELEASE_APP_PRIVATE_KEY is empty. The calling job must pass it by name under secrets: (RELEASE_APP_PRIVATE_KEY set to secrets.RELEASE_APP_PRIVATE_KEY), also when it is a secret of the environment of this job, and the secret must exist in that environment or in the repository."
+            exit 1
+          fi
+
       - name: Release app token
         id: app-token
         if: inputs.app-client-id != ''
