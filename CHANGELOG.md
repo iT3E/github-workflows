@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.17.3 - 2026-12-19
+
+### Fixed
+
+* actions/terraform: a move keeps the lineage of the checked version. Terraform writes the first state of an empty key under a new lineage, so push-state now pushes, then force-pushes over the equal state, and resumes a key that holds the version under a minted lineage.
+
 ## v1.17.2 - 2026-12-19
 
 ### Fixed
