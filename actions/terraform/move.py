@@ -580,15 +580,51 @@ def held(state: bytes) -> bool:
     raise CheckFailed("the key holds a state with no resource and no output")
 
 
-def push_state(directory: Path, state: Path, compare: Path) -> None:
-    """Pushes state into the empty key of the root, reads it back and
-    compares the 2 by hash (the serial aside). Each fault is a stop."""
-    if held(pull(directory)):
-        raise CheckFailed("the key of the root is not empty")
-    r = subprocess.run(["terraform", "state", "push", "-lock-timeout=5m", str(state)], cwd=directory,
-                       capture_output=True)
+def same_but_lineage(a: bytes, b: bytes) -> bool:
+    """True if 2 states are equal in each field but the lineage and the
+    serial. Never prints either."""
+    try:
+        x, y = json.loads(a), json.loads(b)
+    except ValueError:
+        return False
+    if not isinstance(x, dict) or not isinstance(y, dict):
+        return False
+    for d in (x, y):
+        d.pop("lineage", None)
+        d.pop("serial", None)
+    return x == y
+
+
+def push(directory: Path, state: Path, force: bool = False) -> None:
+    args = ["terraform", "state", "push", "-lock-timeout=5m"] + (["-force"] if force else []) + [str(state)]
+    r = subprocess.run(args, cwd=directory, capture_output=True)
     if r.returncode != 0:
-        raise MoveError(f"terraform state push: exit {r.returncode}")
+        raise MoveError(f"terraform state push{' -force' if force else ''}: exit {r.returncode}")
+
+
+def push_state(directory: Path, state: Path, compare: Path) -> None:
+    """Pushes state into the empty key of the root with its own lineage, reads
+    it back and compares the 2 by hash (the serial aside). Each fault is a stop.
+
+    Terraform writes the first state of an empty key under a lineage it mints
+    (remote.State.PersistState reads the empty key again and finds no
+    lineage), so a plain push loses the lineage of the version. Once the key
+    holds a state, a push with -force keeps the lineage of the file. So the
+    move pushes twice: a plain push, then a force push over a state equal to
+    the version in each field but the lineage and the serial. A key that
+    already holds such a state (a move that stopped after the first push)
+    gets only the force push. Any other state in the key is a stop."""
+    src = state.read_bytes()
+    current = pull(directory)
+    if held(current):
+        if not same_but_lineage(src, current):
+            raise CheckFailed("the key of the root is not empty")
+        print("the key holds the checked version under another lineage: the force push sets its own")
+    else:
+        push(directory, state)
+        if not same_but_lineage(src, pull(directory)):
+            raise CheckFailed("the first push did not write the checked version into the key")
+    push(directory, state, force=True)
     back = state.with_name(state.name + ".readback")
     try:
         write_private(back, pull(directory))

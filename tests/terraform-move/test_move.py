@@ -454,7 +454,7 @@ class Tokens(unittest.TestCase):
 
 
 FAKE_TERRAFORM = '''#!/usr/bin/env python3
-import os, shutil, sys
+import json, os, sys
 key = os.environ["FAKE_KEY"]
 if sys.argv[1:3] == ["state", "pull"]:
     if os.path.exists(key):
@@ -467,10 +467,19 @@ if sys.argv[1:3] == ["state", "pull"]:
 if sys.argv[1:3] == ["state", "push"]:
     if os.environ.get("FAKE_PUSH_FAIL"):
         sys.exit(1)
-    data = open(sys.argv[-1]).read()
-    if os.environ.get("FAKE_PUSH_CHANGE"):
-        data = data.replace("example-a", "example-b")
-    open(key, "w").write(data)
+    force = "-force" in sys.argv
+    doc = json.load(open(sys.argv[-1]))
+    if os.environ.get("FAKE_PUSH_CHANGE") and force:
+        doc = json.loads(json.dumps(doc).replace("example-a", "example-b"))
+    if os.path.exists(key):
+        old = json.load(open(key))
+        if not force and old.get("lineage") != doc.get("lineage"):
+            sys.exit(1)
+        doc["serial"] = doc.get("serial", 0) + 1 if force else max(doc.get("serial", 0), old.get("serial", 0)) + 1
+    else:
+        # As Terraform 1.17 does: the first state of an empty key gets a new lineage.
+        doc["lineage"], doc["serial"] = "minted", 1
+    open(key, "w").write(json.dumps(doc))
     sys.exit(0)
 sys.exit(3)
 '''
@@ -493,7 +502,7 @@ class Key(unittest.TestCase):
         (base / "compare").write_text(FAKE_COMPARE)
         self.key = base / "key.json"
         self.state = base / "state.tfstate"
-        self.state.write_text(json.dumps({"version": 4, "serial": 3, "resources": [{"x": "example-a"}], "outputs": {}}))
+        self.state.write_text(json.dumps({"version": 4, "serial": 3, "lineage": "l-src", "resources": [{"x": "example-a"}], "outputs": {}}))
         self.env = dict(os.environ, PATH=f"{base / 'bin'}:{os.environ['PATH']}", FAKE_KEY=str(self.key))
         self.old = dict(os.environ)
         os.environ.clear()
@@ -511,6 +520,16 @@ class Key(unittest.TestCase):
         self.assertIn("reads back equal", out)
         self.assertNotIn("example-a", out)
         self.assertFalse(any(p.name.endswith(".readback") for p in self.base.iterdir()))
+        self.assertEqual(json.loads(self.key.read_text())["lineage"], "l-src")
+
+    def test_a_key_with_the_version_under_a_minted_lineage_gets_the_force_push(self):
+        """A move that stopped after the first push: the key holds the version
+        under the lineage Terraform minted."""
+        self.key.write_text(json.dumps({**json.loads(self.state.read_text()), "lineage": "minted", "serial": 1}))
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("under another lineage", out)
+        self.assertEqual(json.loads(self.key.read_text())["lineage"], "l-src")
 
     def test_a_key_with_a_state_is_a_stop(self):
         self.key.write_text(json.dumps({"version": 4, "resources": [{"x": "example-c"}]}))
