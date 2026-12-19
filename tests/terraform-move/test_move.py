@@ -459,6 +459,10 @@ key = os.environ["FAKE_KEY"]
 if sys.argv[1:3] == ["state", "pull"]:
     if os.path.exists(key):
         sys.stdout.write(open(key).read())
+    else:
+        # As Terraform 1.17 does for a key with no object: the empty state.
+        sys.stdout.write('{"version": 4, "terraform_version": "1.17.1", "serial": 0, "lineage": "", '
+                         '"outputs": {}, "resources": [], "check_results": null}')
     sys.exit(0)
 if sys.argv[1:3] == ["state", "push"]:
     if os.environ.get("FAKE_PUSH_FAIL"):
@@ -516,8 +520,24 @@ class Key(unittest.TestCase):
         self.assertIn("example-c", self.key.read_text())
 
     def test_an_empty_state_in_the_key_is_a_stop(self):
-        self.key.write_text(json.dumps({"version": 4, "resources": [], "outputs": {}}))
-        self.assertEqual(self.push()[0], 1)
+        """A state that Terraform wrote has a lineage, even with no resource."""
+        self.key.write_text(json.dumps({"version": 4, "serial": 1, "lineage": "l-1", "resources": [], "outputs": {}}))
+        code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("no resource and no output", out)
+
+    def test_held(self):
+        """The empty state that terraform state pull prints for a key with no
+        object (no lineage, serial 0) is an empty key, as is an empty pull."""
+        self.assertFalse(move.held(b""))
+        self.assertFalse(move.held(json.dumps({"version": 4, "serial": 0, "lineage": "", "outputs": {},
+                                               "resources": [], "check_results": None}).encode()))
+        self.assertTrue(move.held(json.dumps({"version": 4, "lineage": "l-1", "serial": 3,
+                                              "resources": [{"x": 1}]}).encode()))
+        for doc in ({"version": 4, "serial": 1, "lineage": "", "resources": []},
+                    {"version": 4, "serial": 0, "lineage": "l-1", "resources": []}):
+            with self.assertRaises(move.CheckFailed):
+                move.held(json.dumps(doc).encode())
 
     def test_a_failed_push_and_a_bad_read_back(self):
         os.environ["FAKE_PUSH_FAIL"] = "1"
