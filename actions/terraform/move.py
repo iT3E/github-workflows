@@ -782,7 +782,10 @@ def version_check(hcp: Client, gh: Client | None, args) -> None:
         raise MoveError("--job is needed for this kind of evidence")
     gh = gh or (github_client() if args.evidence != "remote-hand" else None)
     rows = evidence(hcp, gh, args.evidence, after, args.repo, args.workflow, args.job)
-    append(args.summary, evidence_table(baseline, latest, rows, versions))
+    table = evidence_table(baseline, latest, rows, versions)
+    append(args.summary, table)
+    # The log gets the table too: the job summary is not in the logs API.
+    print(table, end="")
     out_dir = Path(args.out_dir)
     if any(not r.ok for r in rows):
         raise CheckFailed(f"{sum(not r.ok for r in rows)} version(s) after the baseline have no evidence")
