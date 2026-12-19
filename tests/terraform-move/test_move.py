@@ -425,11 +425,13 @@ class VersionCheck(unittest.TestCase):
         hcp, gh, _ = clients(routes, [GH_JOBS[0], ("GET", r"/jobs", (200, {"jobs": []}))])
         with tempfile.TemporaryDirectory() as d:
             summ = Path(d) / "sum"
-            code, _ = run_main(["version-check", "--org", "o", "--workspace", "w", "--baseline-before", "2026-11-26",
+            code, out = run_main(["version-check", "--org", "o", "--workspace", "w", "--baseline-before", "2026-11-26",
                                 "--evidence", "local-ci", "--repo", "o/r", "--job", "j", "--out-dir", d,
                                 "--summary", str(summ)], hcp, gh)
             self.assertEqual(code, 1)
             self.assertFalse((Path(d) / "latest.tfstate").exists())
+            self.assertIn("with no evidence", out)
+            self.assertIn("**none:** no green apply job on main at its time", out)
             self.assertIn("**State move: stop.**", summ.read_text())
 
 
