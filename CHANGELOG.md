@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.17.5 - 2026-12-19
+
+### Fixed
+
+* release: with app-client-id set and RELEASE_APP_PRIVATE_KEY empty, a first step fails and names the cause: the calling job must pass the secret by name, also when it is a secret of the environment. The comment on environment said it was not needed.
+
 ## v1.17.4 - 2026-12-19
 
 ### Fixed
