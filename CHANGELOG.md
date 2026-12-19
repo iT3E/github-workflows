@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.17.1 - 2026-12-19
+
+### Fixed
+
+* Dependency updates: feat(github-action): update actions/create-github-app-token action to v3.5.0 (#68)
+
 ## v1.17.0 - 2026-12-18
 
 ### Added
