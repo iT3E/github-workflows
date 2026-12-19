@@ -1,0 +1,3 @@
+kind: Added
+body: 'The tier file of the merge check (.github/merge-tiers.toml): which changed paths go to the owner and which to the model.'
+time: 2026-12-19T23:55:00.000000+00:00
