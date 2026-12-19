@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.17.4 - 2026-12-19
+
+### Fixed
+
+* terraform move: version-check also prints the evidence table to the log, so a stop shows which versions have no evidence without the job summary.
+
 ## v1.17.3 - 2026-12-19
 
 ### Fixed

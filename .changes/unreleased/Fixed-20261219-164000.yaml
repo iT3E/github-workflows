@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'terraform move: version-check also prints the evidence table to the log, so a stop shows which versions have no evidence without the job summary.'
-time: 2026-12-19T16:40:00.000000+00:00
