@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.17.2 - 2026-12-19
+
+### Fixed
+
+* actions/terraform: a move into a key with no object no longer stops. terraform state pull prints an empty state with no lineage for such a key, and held() now counts it as an empty key.
+
 ## v1.17.1 - 2026-12-19
 
 ### Fixed
