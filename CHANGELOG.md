@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.18.2 - 2026-12-20
+
+### Fixed
+
+* terraform move: push-state compares the key with the checked version in the form that the v4 writer of Terraform gives a pushed state (identity_schema_version 0 on each instance where the file has none, no empty omitempty field, a fixed order of resources and instances), builds the expected state of the read-back in that form, and names the instance fields that differ (names and counts, no values) when a compare stops. A state that an older Terraform wrote now moves, and a stopped move of one resumes with the force push.
+
 ## v1.18.1 - 2026-12-20
 
 ### Fixed
