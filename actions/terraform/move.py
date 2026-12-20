@@ -580,19 +580,80 @@ def held(state: bytes) -> bool:
     raise CheckFailed("the key holds a state with no resource and no output")
 
 
-def same_but_lineage(a: bytes, b: bytes) -> bool:
-    """True if 2 states are equal in each field but the lineage and the
-    serial. Never prints either."""
+# The fields that Terraform writes itself on each push: the lineage of the
+# first state of a key (minted), the serial, and terraform_version, the version
+# of the CLI that pushes (statefile.New). A version that another Terraform
+# release wrote comes back from the key with the version of the push.
+STAMPED = ("lineage", "serial", "terraform_version")
+VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$")
+
+
+def _docs(a: bytes, b: bytes) -> tuple[dict, dict] | None:
     try:
         x, y = json.loads(a), json.loads(b)
     except ValueError:
-        return False
+        return None
     if not isinstance(x, dict) or not isinstance(y, dict):
+        return None
+    return x, y
+
+
+def same_but_lineage(a: bytes, b: bytes) -> bool:
+    """True if 2 states are equal in each field but the ones Terraform stamps
+    on a push (STAMPED). Never prints either."""
+    docs = _docs(a, b)
+    if docs is None:
         return False
+    x, y = docs
     for d in (x, y):
-        d.pop("lineage", None)
-        d.pop("serial", None)
+        for k in STAMPED:
+            d.pop(k, None)
     return x == y
+
+
+def differing_fields(a: bytes, b: bytes) -> str:
+    """The names of the top-level fields in which 2 states differ, the stamped
+    ones aside, and for resources the count of entries that differ. Names and
+    counts only, never a value."""
+    docs = _docs(a, b)
+    if docs is None:
+        return " (one of the 2 is not a readable state)"
+    x, y = docs
+    names = sorted(k for k in set(x) | set(y) if k not in STAMPED and x.get(k) != y.get(k))
+    if not names:
+        return ""
+    parts = []
+    for k in names:
+        if k == "resources" and isinstance(x.get(k), list) and isinstance(y.get(k), list):
+            def key(r):
+                return json.dumps([r.get(f) for f in ("module", "mode", "type", "name")]) if isinstance(r, dict) else "?"
+            rx = {key(r): r for r in x[k]}
+            ry = {key(r): r for r in y[k]}
+            n = sum(1 for a_ in set(rx) | set(ry) if rx.get(a_) != ry.get(a_))
+            parts.append(f"resources ({n} of {max(len(rx), len(ry))} entries)")
+        else:
+            parts.append(k)
+    return " (fields that differ: " + ", ".join(parts) + ")"
+
+
+def stamped_copy(state: Path, src: bytes, got: bytes) -> Path:
+    """The checked version with the terraform_version of the key, for the
+    compare of the read-back: each push stamps the version of the CLI. Every
+    other field is compared as it is. Prints the 2 versions, no state value."""
+    docs = _docs(src, got)
+    if docs is None:
+        return state
+    x, y = docs
+    a, b = x.get("terraform_version"), y.get("terraform_version")
+    if a == b:
+        return state
+    if not all(isinstance(v, str) and VERSION_RE.match(v) for v in (a, b)):
+        raise CheckFailed("the terraform_version of the key or of the checked version is not a version")
+    print(f"terraform_version: {a} in the checked version, {b} in the key (the version of the push)")
+    x["terraform_version"] = b
+    out = state.with_name(state.name + ".expected")
+    write_private(out, json.dumps(x).encode())
+    return out
 
 
 def push(directory: Path, state: Path, force: bool = False) -> None:
@@ -618,22 +679,26 @@ def push_state(directory: Path, state: Path, compare: Path) -> None:
     current = pull(directory)
     if held(current):
         if not same_but_lineage(src, current):
-            raise CheckFailed("the key of the root is not empty")
+            raise CheckFailed("the key of the root is not empty" + differing_fields(src, current))
         print("the key holds the checked version under another lineage: the force push sets its own")
     else:
         push(directory, state)
-        if not same_but_lineage(src, pull(directory)):
-            raise CheckFailed("the first push did not write the checked version into the key")
+        first = pull(directory)
+        if not same_but_lineage(src, first):
+            raise CheckFailed("the first push did not write the checked version into the key" + differing_fields(src, first))
     push(directory, state, force=True)
     back = state.with_name(state.name + ".readback")
     try:
-        write_private(back, pull(directory))
-        c = subprocess.run([sys.executable, "-I", str(compare), str(state), str(back)], capture_output=True, text=True)
+        got = pull(directory)
+        write_private(back, got)
+        expect = stamped_copy(state, src, got)
+        c = subprocess.run([sys.executable, "-I", str(compare), str(expect), str(back)], capture_output=True, text=True)
         print(c.stdout, end="")
         if c.returncode != 0:
             raise CheckFailed(f"the state read back from the key differs from the pushed one (compare exit {c.returncode})")
     finally:
         back.unlink(missing_ok=True)
+        state.with_name(state.name + ".expected").unlink(missing_ok=True)
     print("the state is in its key, and reads back equal")
 
 
