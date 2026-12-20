@@ -476,6 +476,14 @@ if sys.argv[1:3] == ["state", "push"]:
         doc["terraform_version"] = os.environ["FAKE_TF_VERSION"]
     if os.environ.get("FAKE_FIRST_CHANGE") and not force:
         doc["check_results"] = [{"x": "example-c"}]
+    if os.environ.get("FAKE_REWRITE"):
+        # As the v4 writer of Terraform 1.12 and later does: identity_schema_version
+        # on each instance, and no empty omitempty field.
+        for r in doc.get("resources", []):
+            for i in r.get("instances", []) if isinstance(r, dict) else []:
+                i.setdefault("identity_schema_version", 0)
+                if i.get("dependencies") == []:
+                    del i["dependencies"]
     if os.environ.get("FAKE_PUSH_CHANGE") and force:
         doc = json.loads(json.dumps(doc).replace("example-a", "example-b"))
     if os.path.exists(key):
@@ -605,8 +613,67 @@ class Key(unittest.TestCase):
     def test_differing_fields_counts_resources_by_address(self):
         a = json.dumps({"version": 4, "resources": [{"type": "t", "name": "a", "i": 1}, {"type": "t", "name": "b"}]}).encode()
         b = json.dumps({"version": 4, "resources": [{"type": "t", "name": "a", "i": 2}, {"type": "t", "name": "b"}]}).encode()
-        self.assertEqual(move.differing_fields(a, b), " (fields that differ: resources (1 of 2 entries))")
+        self.assertEqual(move.differing_fields(a, b), " (fields that differ: resources (1 of 2 entries: i))")
         self.assertEqual(move.differing_fields(a, a), "")
+
+    OLD_FORM = {"version": 4, "serial": 3, "lineage": "l-src", "terraform_version": "1.9.8", "outputs": {},
+                "resources": [{"mode": "managed", "type": "t", "name": "a", "provider": "p",
+                               "instances": [{"index_key": 0, "schema_version": 0, "attributes": {"v": "example-a"},
+                                              "sensitive_attributes": [], "dependencies": []}]}]}
+
+    def old_form(self):
+        self.state.write_text(json.dumps(self.OLD_FORM))
+        os.environ["FAKE_REWRITE"] = "1"
+        os.environ["FAKE_TF_VERSION"] = "1.17.1"
+
+    def test_a_first_push_in_the_form_of_the_pushing_terraform_reads_back_equal(self):
+        self.old_form()
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 instance(s) in the form", out)
+        self.assertIn("reads back equal", out)
+        self.assertNotIn("example-a", out)
+        self.assertEqual(json.loads(self.key.read_text())["lineage"], "l-src")
+
+    def test_a_key_in_the_form_of_the_pushing_terraform_gets_the_force_push(self):
+        """The prod/aws case: a first push wrote the version under a minted
+        lineage, in the form of Terraform 1.17."""
+        self.old_form()
+        key = json.loads(json.dumps(self.OLD_FORM))
+        inst = key["resources"][0]["instances"][0]
+        inst["identity_schema_version"] = 0
+        del inst["dependencies"]
+        self.key.write_text(json.dumps({**key, "lineage": "minted", "serial": 1, "terraform_version": "1.17.1"}))
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("under another lineage", out)
+        self.assertIn("reads back equal", out)
+        self.assertEqual(json.loads(self.key.read_text())["lineage"], "l-src")
+
+    def test_a_key_with_another_value_in_an_instance_is_a_stop_that_names_the_field(self):
+        self.old_form()
+        key = json.loads(json.dumps(self.OLD_FORM).replace("example-a", "example-b"))
+        self.key.write_text(json.dumps({**key, "lineage": "minted", "serial": 1}))
+        code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("resources (1 of 1 entries: instances.attributes)", out)
+        self.assertNotIn("example-b", out)
+        self.assertNotIn("example-a", out)
+        self.assertIn("example-b", self.key.read_text())
+
+    def test_terraform_form(self):
+        def st(**inst):
+            return json.dumps({"version": 4, "resources": [{"type": "t", "name": "a", "instances": [inst]}]}).encode()
+        self.assertTrue(move.same_but_lineage(st(schema_version=0), st(schema_version=0, identity_schema_version=0)))
+        self.assertFalse(move.same_but_lineage(st(schema_version=0), st(schema_version=0, identity_schema_version=1)))
+        self.assertTrue(move.same_but_lineage(st(dependencies=[], private=""), st()))
+        self.assertFalse(move.same_but_lineage(st(dependencies=["x"]), st()))
+        self.assertFalse(move.same_but_lineage(st(index_key=0), st()))
+        self.assertTrue(move.same_but_lineage(st(index_key=0, create_before_destroy=False), st(index_key=0)))
+        self.assertEqual(move.differing_fields(st(dependencies=["x"]), st()),
+                         " (fields that differ: resources (1 of 1 entries: instances.dependencies))")
+        self.assertEqual(move.differing_fields(st(index_key=0), st(index_key=1)),
+                         " (fields that differ: resources (1 of 1 entries: instances))")
 
     def test_key_state(self):
         gout = self.base / "gho"

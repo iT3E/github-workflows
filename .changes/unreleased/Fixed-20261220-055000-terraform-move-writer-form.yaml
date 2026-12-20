@@ -1,0 +1,3 @@
+kind: Fixed
+body: "terraform move: push-state compares the key with the checked version in the form that the v4 writer of Terraform gives a pushed state (identity_schema_version 0 on each instance where the file has none, no empty omitempty field, a fixed order of resources and instances), builds the expected state of the read-back in that form, and names the instance fields that differ (names and counts, no values) when a compare stops. A state that an older Terraform wrote now moves, and a stopped move of one resumes with the force push."
+time: 2026-12-20T05:50:00.000000000Z
