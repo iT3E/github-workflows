@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.19.0 - 2026-12-20
+
+### Added
+
+* A CODEOWNERS file names the owner for the hard tier and the optional paths of the tier file, so that a review ruleset can require his review there (design 0011 of tnwks-coe, section 4.5).
+
 ## v1.18.3 - 2026-12-20
 
 ### Fixed

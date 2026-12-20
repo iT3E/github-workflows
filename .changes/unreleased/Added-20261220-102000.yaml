@@ -1,3 +1,0 @@
-kind: Added
-body: A CODEOWNERS file names the owner for the hard tier and the optional paths of the tier file, so that a review ruleset can require his review there (design 0011 of tnwks-coe, section 4.5).
-time: 2026-12-20T10:20:00.000000Z
