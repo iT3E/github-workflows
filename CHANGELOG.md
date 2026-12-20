@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.18.0 - 2026-12-20
+
+### Added
+
+* The tier file of the merge check (.github/merge-tiers.toml): which changed paths go to the owner and which to the model.
+
 ## v1.17.5 - 2026-12-19
 
 ### Fixed
