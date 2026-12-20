@@ -638,11 +638,44 @@ def _resource_form(r):
     return {**r, "instances": sorted((_instance_form(i) for i in r["instances"]), key=_ikey)}
 
 
+def _check_form(cr):
+    """check_results as the v4 writer of Terraform writes them
+    (encodeCheckResultsV4): none for an empty list, the entries in a fixed
+    order (the writer takes them from a Go map, in no fixed order), the objects
+    of an entry in a fixed order, null for none, and no empty
+    failure_messages."""
+    if cr is None or cr == []:
+        return None
+    if not isinstance(cr, list):
+        return cr
+    out = []
+    for e in cr:
+        if not isinstance(e, dict):
+            out.append(e)
+            continue
+        e = dict(e)
+        objs = e.get("objects")
+        if objs == [] or objs is None:
+            e["objects"] = None
+        elif isinstance(objs, list):
+            fo = []
+            for ob in objs:
+                if isinstance(ob, dict) and ob.get("failure_messages") in (None, []):
+                    ob = {k: v for k, v in ob.items() if k != "failure_messages"}
+                fo.append(ob)
+            e["objects"] = sorted(fo, key=lambda ob: json.dumps(ob, sort_keys=True))
+        out.append(e)
+    return sorted(out, key=lambda e: json.dumps(e, sort_keys=True))
+
+
 def terraform_form(doc: dict) -> dict:
     """A state as the v4 writer of Terraform writes it, the stamped fields
     aside: no empty omitempty field, identity_schema_version on each instance,
-    and the resources and instances in a fixed order."""
+    the resources and instances in a fixed order, and check_results in the
+    form of the writer (_check_form)."""
     out = {k: v for k, v in doc.items() if k not in STAMPED}
+    if "check_results" in out:
+        out["check_results"] = _check_form(out["check_results"])
     if isinstance(out.get("resources"), list):
         out["resources"] = sorted((_resource_form(r) for r in out["resources"]), key=_rkey)
     return out
@@ -758,9 +791,16 @@ def stamped_copy(state: Path, src: bytes, got: bytes) -> Path:
         print(f"terraform_version: {a} in the checked version, {b} in the key (the version of the push)")
         x["terraform_version"] = b
     n = _align(x, y)
+    if "check_results" in x and x.get("check_results") != y.get("check_results") \
+            and _check_form(x.get("check_results")) == _check_form(y.get("check_results")):
+        x["check_results"] = y.get("check_results")
+        n_checks = True
+        print("check_results in the form of the Terraform that pushed (order, empty entries)")
+    else:
+        n_checks = False
     if n:
         print(f"{n} instance(s) in the form of the Terraform that pushed (empty fields, identity_schema_version)")
-    if a == b and not n:
+    if a == b and not n and not n_checks:
         return state
     out = state.with_name(state.name + ".expected")
     write_private(out, json.dumps(x).encode())
@@ -791,7 +831,10 @@ def push_state(directory: Path, state: Path, compare: Path) -> None:
     if held(current):
         if not same_but_lineage(src, current):
             raise CheckFailed("the key of the root is not empty" + differing_fields(src, current))
-        print("the key holds the checked version under another lineage: the force push sets its own")
+        if _docs(src, current) and json.loads(src).get("lineage") == json.loads(current).get("lineage"):
+            print("the key holds the checked version under its lineage, in the form of the Terraform that pushed: the force push writes it again")
+        else:
+            print("the key holds the checked version under another lineage: the force push sets its own")
     else:
         push(directory, state)
         first = pull(directory)
