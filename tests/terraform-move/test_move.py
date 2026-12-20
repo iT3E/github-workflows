@@ -471,6 +471,11 @@ if sys.argv[1:3] == ["state", "push"]:
         sys.exit(1)
     force = "-force" in sys.argv
     doc = json.load(open(sys.argv[-1]))
+    if os.environ.get("FAKE_TF_VERSION"):
+        # As Terraform does on each write: the version of the CLI.
+        doc["terraform_version"] = os.environ["FAKE_TF_VERSION"]
+    if os.environ.get("FAKE_FIRST_CHANGE") and not force:
+        doc["check_results"] = [{"x": "example-c"}]
     if os.environ.get("FAKE_PUSH_CHANGE") and force:
         doc = json.loads(json.dumps(doc).replace("example-a", "example-b"))
     if os.path.exists(key):
@@ -568,6 +573,40 @@ class Key(unittest.TestCase):
         code, out = self.push()
         self.assertEqual(code, 1)
         self.assertIn("differs", out)
+
+    def test_a_version_of_another_terraform_moves_with_the_stamp_of_the_push(self):
+        """Terraform stamps the version of the CLI on each push (statefile.New)."""
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "terraform_version": "1.9.8"}))
+        os.environ["FAKE_TF_VERSION"] = "1.17.1"
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("1.9.8 in the checked version, 1.17.1 in the key", out)
+        key = json.loads(self.key.read_text())
+        self.assertEqual((key["lineage"], key["terraform_version"]), ("l-src", "1.17.1"))
+        self.assertFalse(any(p.name.endswith((".readback", ".expected")) for p in self.base.iterdir()))
+
+    def test_a_stopped_move_of_another_terraform_resumes_with_the_force_push(self):
+        self.state.write_text(json.dumps({**json.loads(self.state.read_text()), "terraform_version": "1.9.8"}))
+        self.key.write_text(json.dumps({**json.loads(self.state.read_text()), "lineage": "minted", "serial": 1,
+                                        "terraform_version": "1.17.1"}))
+        os.environ["FAKE_TF_VERSION"] = "1.17.1"
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("under another lineage", out)
+        self.assertEqual(json.loads(self.key.read_text())["lineage"], "l-src")
+
+    def test_a_first_push_that_changes_a_field_names_it(self):
+        os.environ["FAKE_FIRST_CHANGE"] = "1"
+        code, out = self.push()
+        self.assertEqual(code, 1, out)
+        self.assertIn("fields that differ: check_results", out)
+        self.assertNotIn("example-c", out)
+
+    def test_differing_fields_counts_resources_by_address(self):
+        a = json.dumps({"version": 4, "resources": [{"type": "t", "name": "a", "i": 1}, {"type": "t", "name": "b"}]}).encode()
+        b = json.dumps({"version": 4, "resources": [{"type": "t", "name": "a", "i": 2}, {"type": "t", "name": "b"}]}).encode()
+        self.assertEqual(move.differing_fields(a, b), " (fields that differ: resources (1 of 2 entries))")
+        self.assertEqual(move.differing_fields(a, a), "")
 
     def test_key_state(self):
         gout = self.base / "gho"
