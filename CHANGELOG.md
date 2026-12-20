@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.18.3 - 2026-12-20
+
+### Fixed
+
+* terraform move: push-state compares check_results in the form that the Terraform v4 writer gives a pushed state (no empty list, entries and objects in a fixed order, objects null when there are none, no empty failure_messages), and the expected state of the read-back takes that form. A move whose force push kept the lineage and stopped on that form resumes with the force push alone.
+
 ## v1.18.2 - 2026-12-20
 
 ### Fixed
