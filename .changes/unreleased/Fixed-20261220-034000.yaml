@@ -1,3 +1,0 @@
-kind: Fixed
-body: 'terraform move: push-state compares the key with the checked version apart from terraform_version, which Terraform stamps with the version of the pushing CLI on each write, and names the fields that differ (names and counts, no values) when a compare stops. A move whose first push stopped on that stamp resumes with the force push alone.'
-time: 2026-12-20T03:40:00.000000+00:00

@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.18.1 - 2026-12-20
+
+### Fixed
+
+* terraform move: push-state compares the key with the checked version apart from terraform_version, which Terraform stamps with the version of the pushing CLI on each write, and names the fields that differ (names and counts, no values) when a compare stops. A move whose first push stopped on that stamp resumes with the force push alone.
+
 ## v1.18.0 - 2026-12-20
 
 ### Added
