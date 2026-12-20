@@ -598,59 +598,170 @@ def _docs(a: bytes, b: bytes) -> tuple[dict, dict] | None:
     return x, y
 
 
+# The fields of an instance that the v4 writer of Terraform (writeStateV4)
+# leaves out when they are empty (omitempty), and identity_schema_version,
+# which it always writes, 0 when the state it read had none. Terraform reads a
+# pushed state into its model and writes it back with that writer, so a state
+# that another release wrote comes back from the key in the form of the
+# pushing CLI: each instance can gain "identity_schema_version": 0 and lose an
+# empty field. A compare puts both states in that form (terraform_form); a
+# field with a value is compared as it is.
+OMITEMPTY = ("index_key", "status", "deposed", "attributes_flat", "sensitive_attributes",
+             "identity", "private", "dependencies", "create_before_destroy")
+
+
+def _empty(field: str, value) -> bool:
+    if field == "index_key":
+        return value is None
+    return value is None or value == "" or value is False or value == [] or value == {}
+
+
+def _rkey(r) -> str:
+    return json.dumps([r.get(f) for f in ("module", "mode", "type", "name")]) if isinstance(r, dict) else "?" + json.dumps(r, sort_keys=True)
+
+
+def _ikey(i) -> str:
+    return json.dumps([i.get("index_key"), i.get("deposed")], sort_keys=True) if isinstance(i, dict) else "?" + json.dumps(i, sort_keys=True)
+
+
+def _instance_form(i):
+    if not isinstance(i, dict):
+        return i
+    i = {k: v for k, v in i.items() if not (k in OMITEMPTY and _empty(k, v))}
+    i.setdefault("identity_schema_version", 0)
+    return i
+
+
+def _resource_form(r):
+    if not isinstance(r, dict) or not isinstance(r.get("instances"), list):
+        return r
+    return {**r, "instances": sorted((_instance_form(i) for i in r["instances"]), key=_ikey)}
+
+
+def terraform_form(doc: dict) -> dict:
+    """A state as the v4 writer of Terraform writes it, the stamped fields
+    aside: no empty omitempty field, identity_schema_version on each instance,
+    and the resources and instances in a fixed order."""
+    out = {k: v for k, v in doc.items() if k not in STAMPED}
+    if isinstance(out.get("resources"), list):
+        out["resources"] = sorted((_resource_form(r) for r in out["resources"]), key=_rkey)
+    return out
+
+
 def same_but_lineage(a: bytes, b: bytes) -> bool:
     """True if 2 states are equal in each field but the ones Terraform stamps
-    on a push (STAMPED). Never prints either."""
+    on a push (STAMPED), in the form of the v4 writer (terraform_form). Never
+    prints either."""
     docs = _docs(a, b)
     if docs is None:
         return False
     x, y = docs
-    for d in (x, y):
-        for k in STAMPED:
-            d.pop(k, None)
-    return x == y
+    return terraform_form(x) == terraform_form(y)
+
+
+def _resource_fields(rx, ry) -> set[str]:
+    """The names of the fields in which 2 entries of resources differ: the
+    fields of the resource, and of its instances by index key."""
+    if not (isinstance(rx, dict) and isinstance(ry, dict)):
+        return {"entry"}
+    names = {k for k in set(rx) | set(ry) if k != "instances" and rx.get(k) != ry.get(k)}
+    ix, iy = rx.get("instances"), ry.get("instances")
+    if isinstance(ix, list) and isinstance(iy, list):
+        mx, my = {_ikey(i): i for i in ix}, {_ikey(i): i for i in iy}
+        if set(mx) != set(my):
+            names.add("instances")
+        for k in set(mx) & set(my):
+            a_, b_ = mx[k], my[k]
+            if isinstance(a_, dict) and isinstance(b_, dict):
+                names |= {"instances." + f for f in set(a_) | set(b_) if a_.get(f) != b_.get(f)}
+            elif a_ != b_:
+                names.add("instances")
+    elif ix != iy:
+        names.add("instances")
+    return names
 
 
 def differing_fields(a: bytes, b: bytes) -> str:
     """The names of the top-level fields in which 2 states differ, the stamped
-    ones aside, and for resources the count of entries that differ. Names and
-    counts only, never a value."""
+    ones aside and in the form of the v4 writer, and for resources the count
+    of entries that differ and the names of the fields that differ in them.
+    Names and counts only, never a value."""
     docs = _docs(a, b)
     if docs is None:
         return " (one of the 2 is not a readable state)"
-    x, y = docs
-    names = sorted(k for k in set(x) | set(y) if k not in STAMPED and x.get(k) != y.get(k))
+    x, y = (terraform_form(d) for d in docs)
+    names = sorted(k for k in set(x) | set(y) if x.get(k) != y.get(k))
     if not names:
         return ""
     parts = []
     for k in names:
         if k == "resources" and isinstance(x.get(k), list) and isinstance(y.get(k), list):
-            def key(r):
-                return json.dumps([r.get(f) for f in ("module", "mode", "type", "name")]) if isinstance(r, dict) else "?"
-            rx = {key(r): r for r in x[k]}
-            ry = {key(r): r for r in y[k]}
-            n = sum(1 for a_ in set(rx) | set(ry) if rx.get(a_) != ry.get(a_))
-            parts.append(f"resources ({n} of {max(len(rx), len(ry))} entries)")
+            rx = {_rkey(r): r for r in x[k]}
+            ry = {_rkey(r): r for r in y[k]}
+            diff = [a_ for a_ in set(rx) | set(ry) if rx.get(a_) != ry.get(a_)]
+            fields = set()
+            for a_ in diff:
+                fields |= _resource_fields(rx[a_], ry[a_]) if a_ in rx and a_ in ry else {"entry"}
+            parts.append(f"resources ({len(diff)} of {max(len(rx), len(ry))} entries: {', '.join(sorted(fields))})")
         else:
             parts.append(k)
-    return " (fields that differ: " + ", ".join(parts) + ")"
+    return " (fields that differ: " + "; ".join(parts) + ")"
+
+
+def _align(x: dict, y: dict) -> int:
+    """Gives the instances of x the form of their match in y where the 2 are
+    equal in the form of the v4 writer: an empty omitempty field as y has it
+    (or left out), and identity_schema_version 0 where x has none. Changes no
+    field with a value. Returns the count of instances it changed."""
+    rx, ry = x.get("resources"), y.get("resources")
+    if not (isinstance(rx, list) and isinstance(ry, list)):
+        return 0
+    by = {_rkey(r): r for r in ry}
+    n = 0
+    for r in rx:
+        m = by.get(_rkey(r))
+        if not (isinstance(r, dict) and isinstance(m, dict)):
+            continue
+        if not (isinstance(r.get("instances"), list) and isinstance(m.get("instances"), list)):
+            continue
+        im = {_ikey(i): i for i in m["instances"]}
+        for i in r["instances"]:
+            j = im.get(_ikey(i))
+            if not (isinstance(i, dict) and isinstance(j, dict)):
+                continue
+            before = dict(i)
+            for f in OMITEMPTY:
+                if _empty(f, i.get(f)) and _empty(f, j.get(f)):
+                    i.pop(f, None)
+                    if f in j:
+                        i[f] = j[f]
+            if "identity_schema_version" not in i and j.get("identity_schema_version") == 0:
+                i["identity_schema_version"] = 0
+            n += i != before
+    return n
 
 
 def stamped_copy(state: Path, src: bytes, got: bytes) -> Path:
-    """The checked version with the terraform_version of the key, for the
-    compare of the read-back: each push stamps the version of the CLI. Every
-    other field is compared as it is. Prints the 2 versions, no state value."""
+    """The checked version in the form of the key, for the compare of the
+    read-back: the terraform_version of the key (each push stamps the version
+    of the CLI), and each instance in the form of the v4 writer where it is
+    equal to its match in the key (_align). Every other field is compared as
+    it is. Prints the 2 versions and a count, no state value."""
     docs = _docs(src, got)
     if docs is None:
         return state
     x, y = docs
     a, b = x.get("terraform_version"), y.get("terraform_version")
-    if a == b:
+    if a != b:
+        if not all(isinstance(v, str) and VERSION_RE.match(v) for v in (a, b)):
+            raise CheckFailed("the terraform_version of the key or of the checked version is not a version")
+        print(f"terraform_version: {a} in the checked version, {b} in the key (the version of the push)")
+        x["terraform_version"] = b
+    n = _align(x, y)
+    if n:
+        print(f"{n} instance(s) in the form of the Terraform that pushed (empty fields, identity_schema_version)")
+    if a == b and not n:
         return state
-    if not all(isinstance(v, str) and VERSION_RE.match(v) for v in (a, b)):
-        raise CheckFailed("the terraform_version of the key or of the checked version is not a version")
-    print(f"terraform_version: {a} in the checked version, {b} in the key (the version of the push)")
-    x["terraform_version"] = b
     out = state.with_name(state.name + ".expected")
     write_private(out, json.dumps(x).encode())
     return out
