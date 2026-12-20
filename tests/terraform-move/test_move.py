@@ -675,6 +675,36 @@ class Key(unittest.TestCase):
         self.assertEqual(move.differing_fields(st(index_key=0), st(index_key=1)),
                          " (fields that differ: resources (1 of 1 entries: instances))")
 
+    CHECKS = [{"object_kind": "resource", "config_addr": "t.b", "status": "pass",
+               "objects": [{"object_addr": "t.b", "status": "pass"}]},
+              {"object_kind": "resource", "config_addr": "t.a", "status": "unknown", "objects": []}]
+
+    def test_check_results_in_the_form_of_the_writer(self):
+        def st(cr):
+            return json.dumps({"version": 4, "resources": [], "check_results": cr}).encode()
+        written = [dict(self.CHECKS[1], objects=None), self.CHECKS[0]]
+        self.assertTrue(move.same_but_lineage(st(self.CHECKS), st(written)))
+        self.assertTrue(move.same_but_lineage(st([]), st(None)))
+        changed = [dict(self.CHECKS[0], status="fail"), self.CHECKS[1]]
+        self.assertFalse(move.same_but_lineage(st(self.CHECKS), st(changed)))
+        self.assertEqual(move.differing_fields(st(self.CHECKS), st(changed)), " (fields that differ: check_results)")
+
+    def test_a_key_with_the_version_under_its_lineage_in_the_writer_form_reads_back_equal(self):
+        """The prod/unifi case: the force push kept the lineage, and the key
+        holds check_results in the order and form of the writer."""
+        src = {**self.OLD_FORM, "check_results": self.CHECKS}
+        self.state.write_text(json.dumps(src))
+        os.environ["FAKE_TF_VERSION"] = "1.17.1"
+        key = json.loads(json.dumps(src))
+        key["check_results"] = [dict(self.CHECKS[1], objects=None), self.CHECKS[0]]
+        key["terraform_version"] = "1.17.1"
+        self.key.write_text(json.dumps({**key, "serial": 5}))
+        code, out = self.push()
+        self.assertEqual(code, 0, out)
+        self.assertIn("under its lineage", out)
+        self.assertIn("reads back equal", out)
+        self.assertEqual(json.loads(self.key.read_text())["lineage"], "l-src")
+
     def test_key_state(self):
         gout = self.base / "gho"
         self.assertEqual(run_main(["key-state", "--dir", str(self.base), "--github-output", str(gout)], None)[0], 0)
