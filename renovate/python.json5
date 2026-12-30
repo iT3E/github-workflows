@@ -32,6 +32,33 @@
       semanticCommitType: "fix",
       semanticCommitScope: "python",
     },
+    // ---------------------------------------------------------------- groups
+    // Packages that pin each other at one exact version. A PR that moves only
+    // one of them does not install.
+    {
+      description: "psycopg: the package and its binary together",
+      groupName: "psycopg",
+      matchDatasources: ["pypi"],
+      matchPackageNames: ["psycopg", "psycopg-binary"],
+    },
+    {
+      description: "pydantic: the package and its core together",
+      groupName: "pydantic",
+      matchDatasources: ["pypi"],
+      matchPackageNames: ["pydantic", "pydantic-core", "pydantic_core"],
+    },
+    {
+      description: "httpx2: the client and its transport together",
+      groupName: "httpx2",
+      matchDatasources: ["pypi"],
+      matchPackageNames: ["httpx2", "httpcore2"],
+    },
+    {
+      description: "OpenTelemetry: the core and contrib releases together",
+      groupName: "OpenTelemetry",
+      matchDatasources: ["pypi"],
+      matchPackageNames: ["opentelemetry-**"],
+    },
     // ------------------------------------------------------------- automerge
     {
       description: "Python packages and the base image: patch and digest",

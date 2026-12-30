@@ -152,6 +152,13 @@
       matchUpdateTypes: ["minor", "patch", "digest"],
       automerge: true,
     },
+    {
+      // The syntax line of a Dockerfile: the same tag, with a digest.
+      description: "Dockerfile syntax image: first digest pin",
+      matchPackageNames: ["docker/dockerfile"],
+      matchUpdateTypes: ["pin", "pinDigest"],
+      automerge: true,
+    },
     // ---------------------------------------------------------------- review
     {
       description: "Majors: always reviewed",
