@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v1.20.0 - 2026-12-30
+
+### Changed
+
+* Renovate presets: Node minors and Dockerfile syntax pins automerge, and packages that pin each other (Node runtime, psycopg, pydantic, httpx2, OpenTelemetry) come as one PR
+
 ## v1.19.0 - 2026-12-20
 
 ### Added
