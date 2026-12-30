@@ -1,0 +1,3 @@
+kind: Changed
+body: "Renovate presets: Node minors and Dockerfile syntax pins automerge, and packages that pin each other (Node runtime, psycopg, pydantic, httpx2, OpenTelemetry) come as one PR"
+time: 2026-12-30T01:15:00Z

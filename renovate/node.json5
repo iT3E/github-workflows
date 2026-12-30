@@ -50,8 +50,9 @@
       // Node ships a new major every six months; the runtime CI sets up
       // (.nvmrc) and the node build image should move together.
       description: "Node runtime: .nvmrc and the node image",
+      // The image is named node or docker.io/library/node, by Dockerfile.
       groupName: "Node runtime",
-      matchDepNames: ["node"],
+      matchDepNames: ["node", "docker.io/library/node"],
     },
     // ------------------------------------------------------------- automerge
     {
@@ -66,6 +67,13 @@
       matchManagers: ["npm"],
       matchUpdateTypes: ["minor"],
       matchCurrentVersion: "!/^v?0\\./",
+      automerge: true,
+    },
+    {
+      // Same Node major. The image test and the Node checks are the gate.
+      description: "Node runtime: minor",
+      matchDepNames: ["node", "docker.io/library/node"],
+      matchUpdateTypes: ["minor"],
       automerge: true,
     },
   ],
